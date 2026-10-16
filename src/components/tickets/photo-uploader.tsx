@@ -119,57 +119,83 @@ export function PhotoUploader({ photos, onChange, type, label, allowGallery = fa
     };
 
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const files = e.target.files;
-        if (!files || files.length === 0) return;
+        const fileList = Array.from(e.target.files || []);
+        if (fileList.length === 0) return;
 
         setUploading(true);
-        setUploadProgress(`Preparando ${files.length} ${files.length === 1 ? 'foto' : 'fotos'}...`);
+        setUploadProgress(`Preparando ${fileList.length} ${fileList.length === 1 ? 'foto' : 'fotos'}...`);
 
         try {
             const user = auth.currentUser;
             const uid = user?.uid || "admin";
             const newUploadedPhotos: TicketPhoto[] = [];
+            const failedFiles: string[] = [];
 
-            for (let i = 0; i < files.length; i++) {
-                const file = files[i];
-                setUploadProgress(`Subiendo ${i + 1}/${files.length}...`);
+            for (let i = 0; i < fileList.length; i++) {
+                const file = fileList[i];
+                setUploadProgress(`Subiendo ${i + 1}/${fileList.length}...`);
 
-                // 1. Process & watermark
-                let blob: Blob;
                 try {
-                    blob = await processAndWatermark(file);
-                } catch (err) {
-                    console.warn("Watermark failed, using original file as blob:", err);
-                    blob = file;
+                    // 1. Process & watermark
+                    let blob: Blob;
+                    try {
+                        blob = await processAndWatermark(file);
+                    } catch (err) {
+                        console.warn("Watermark failed, using original file as blob:", err);
+                        blob = file;
+                    }
+
+                    // 2. Upload to Firebase Storage with retry
+                    const cleanName = (file.name || `photo_${i + 1}.jpg`).replace(/[^a-zA-Z0-9._-]/g, '_');
+                    const filename = `tickets/${uid}/${Date.now()}_${i}_${type}_${cleanName}`;
+                    const storageRef = ref(storage, filename);
+
+                    let downloadUrl = "";
+                    let lastErr: any;
+                    for (let attempt = 1; attempt <= 3; attempt++) {
+                        try {
+                            await uploadBytes(storageRef, blob, {
+                                contentType: blob.type || file.type || 'image/jpeg',
+                                customMetadata: { uploadedBy: uid, photoType: type }
+                            });
+                            downloadUrl = await getDownloadURL(storageRef);
+                            break;
+                        } catch (err) {
+                            lastErr = err;
+                            if (attempt < 3) await new Promise(r => setTimeout(r, 800 * attempt));
+                        }
+                    }
+                    if (!downloadUrl && lastErr) throw lastErr;
+
+                    const newPhoto: TicketPhoto = {
+                        url: downloadUrl,
+                        type: type,
+                        timestamp: { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 },
+                        description: file.name
+                    };
+
+                    newUploadedPhotos.push(newPhoto);
+                    if (onPhotoAdded) onPhotoAdded(newPhoto);
+                } catch (fileErr) {
+                    console.error(`Error uploading photo ${file.name || i + 1}:`, fileErr);
+                    failedFiles.push(file.name || `Foto ${i + 1}`);
                 }
-
-                // 2. Upload to Firebase Storage
-                const cleanName = file.name.replace(/\s+/g, '_');
-                const filename = `tickets/${uid}/${Date.now()}_${type}_${cleanName}`;
-                const storageRef = ref(storage, filename);
-
-                await uploadBytes(storageRef, blob, {
-                    contentType: 'image/jpeg',
-                    customMetadata: { uploadedBy: uid, photoType: type }
-                });
-
-                const downloadUrl = await getDownloadURL(storageRef);
-
-                const newPhoto: TicketPhoto = {
-                    url: downloadUrl,
-                    type: type,
-                    timestamp: { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 },
-                    description: file.name
-                };
-
-                newUploadedPhotos.push(newPhoto);
-                if (onPhotoAdded) onPhotoAdded(newPhoto);
             }
 
-            onChange([...photos, ...newUploadedPhotos]);
+            if (newUploadedPhotos.length > 0) {
+                onChange([...photos, ...newUploadedPhotos]);
+            }
+
+            if (failedFiles.length > 0) {
+                alert(
+                    newUploadedPhotos.length > 0
+                        ? `Se subieron ${newUploadedPhotos.length} de ${fileList.length} fotos. No se pudieron subir: ${failedFiles.join(', ')}.`
+                        : `Hubo un error al subir las fotos (${failedFiles.join(', ')}). Por favor intenta de nuevo.`
+                );
+            }
         } catch (error) {
             console.error("Error uploading photo to Firebase Storage:", error);
-            alert("Hubo un error al subir la foto a Firebase Storage. Por favor verifica tu conexión.");
+            alert("Hubo un error al subir la foto a Firebase Storage. Por favor intenta de nuevo.");
         } finally {
             setUploading(false);
             setUploadProgress("");

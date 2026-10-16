@@ -316,84 +316,127 @@ export function TicketSurveyAreas({ ticket, onChange, onPhotoUpload }: TicketSur
     };
 
     const handleAddPhotoToArea = async (areaId: string, e: React.ChangeEvent<HTMLInputElement>) => {
-        const files = e.target.files;
-        if (!files || files.length === 0) return;
+        const fileList = Array.from(e.target.files || []);
+        if (fileList.length === 0) return;
 
         const currentAreas = areasRef.current;
         const area = currentAreas.find(a => a.id === areaId);
         if (!area) return;
 
         setUploadingAreaId(areaId);
-        setUploadProgress(`Preparando ${files.length} ${files.length === 1 ? 'foto' : 'fotos'}...`);
+        setUploadProgress(`Preparando ${fileList.length} ${fileList.length === 1 ? 'foto' : 'fotos'}...`);
 
         try {
-            const { storage, auth } = await import("@/lib/firebase");
+            const { storage } = await import("@/lib/firebase");
             const { ref, uploadBytes, getDownloadURL } = await import("firebase/storage");
             const { compressImage } = await import("@/lib/image-utils");
-
-            const user = auth.currentUser;
-            const uid = user?.uid || "admin";
 
             // Always read the latest version of the area
             const freshArea = areasRef.current.find(a => a.id === areaId) || area;
             const newPhotosList = [...(freshArea.photos || [])];
+            const failedFiles: string[] = [];
+            let uploadedCount = 0;
 
-            for (let i = 0; i < files.length; i++) {
-                const file = files[i];
-                setUploadProgress(`Subiendo ${i + 1}/${files.length}...`);
-                let url = "";
-
-                if (onPhotoUpload) {
+            const uploadWithRetry = async (storageRef: any, blob: Blob, metadata: any, maxRetries = 3) => {
+                let lastError: any;
+                for (let attempt = 1; attempt <= maxRetries; attempt++) {
                     try {
-                        url = await onPhotoUpload(file);
+                        await uploadBytes(storageRef, blob, metadata);
+                        return await getDownloadURL(storageRef);
                     } catch (err) {
-                        console.warn("Custom onPhotoUpload failed, falling back to direct Storage upload:", err);
+                        lastError = err;
+                        if (attempt < maxRetries) {
+                            await new Promise(r => setTimeout(r, 800 * attempt));
+                        }
                     }
                 }
+                throw lastError;
+            };
 
-                if (!url) {
-                    // Compress to crisp 2K HD (max 2048px, quality 0.92)
-                    const compressedBlob = await compressImage(file, 2048, 0.92);
-                    const cleanName = file.name.replace(/\s+/g, '_');
-                    const filename = `tickets/${ticket.id || 'general'}/surveys/${Date.now()}_${cleanName}`;
-                    const storageRef = ref(storage, filename);
+            for (let i = 0; i < fileList.length; i++) {
+                const file = fileList[i];
+                setUploadProgress(`Subiendo ${i + 1}/${fileList.length}...`);
 
-                    await uploadBytes(storageRef, compressedBlob, {
-                        contentType: 'image/jpeg',
-                        customMetadata: { 
-                            ticketId: ticket.id || '', 
-                            areaId: freshArea.id, 
-                            areaName: freshArea.name 
+                try {
+                    let url = "";
+
+                    if (onPhotoUpload) {
+                        try {
+                            url = await onPhotoUpload(file);
+                        } catch (err) {
+                            console.warn("Custom onPhotoUpload failed, falling back to direct Storage upload:", err);
                         }
+                    }
+
+                    if (!url) {
+                        // Compress to crisp 2K HD (max 2048px, quality 0.92) with safe fallback to raw file
+                        let compressedBlob: Blob = file;
+                        try {
+                            compressedBlob = await compressImage(file, 2048, 0.92);
+                        } catch (compErr) {
+                            console.warn("Compression failed, uploading original file:", compErr);
+                            compressedBlob = file;
+                        }
+
+                        const cleanName = (file.name || `photo_${i + 1}.jpg`).replace(/[^a-zA-Z0-9._-]/g, '_');
+                        const filename = `tickets/${ticket.id || 'general'}/surveys/${Date.now()}_${i}_${cleanName}`;
+                        const storageRef = ref(storage, filename);
+
+                        url = await uploadWithRetry(storageRef, compressedBlob, {
+                            contentType: compressedBlob.type || file.type || 'image/jpeg',
+                            customMetadata: { 
+                                ticketId: ticket.id || '', 
+                                areaId: freshArea.id, 
+                                areaName: freshArea.name 
+                            }
+                        });
+                    }
+
+                    if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
+                        throw new Error("No se pudo obtener una URL de almacenamiento permanente válida.");
+                    }
+
+                    newPhotosList.push({
+                        url,
+                        type: "SURVEY",
+                        area: freshArea.name,
+                        areaId: freshArea.id,
+                        description: `Evidencia en ${freshArea.name}`,
+                        size: "medium"
                     });
+                    uploadedCount++;
 
-                    url = await getDownloadURL(storageRef);
+                    // Update UI incrementally as each photo finishes
+                    const incrementalAreas = areasRef.current.map(a =>
+                        a.id === areaId ? { ...a, photos: [...newPhotosList] } : a
+                    );
+                    areasRef.current = incrementalAreas;
+                    setLocalAreas(incrementalAreas);
+                } catch (fileErr: any) {
+                    console.error(`Error subiendo imagen ${file.name || i + 1}:`, fileErr);
+                    failedFiles.push(file.name || `Foto ${i + 1}`);
                 }
-
-                if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
-                    throw new Error("No se pudo obtener una URL de almacenamiento permanente válida.");
-                }
-
-                newPhotosList.push({
-                    url,
-                    type: "SURVEY",
-                    area: freshArea.name,
-                    areaId: freshArea.id,
-                    description: `Evidencia en ${freshArea.name}`,
-                    size: "medium"
-                });
             }
 
-            // Merge into latest areas from ref and persist
-            const updated = areasRef.current.map(a => {
-                if (a.id !== areaId) return a;
-                return { ...a, photos: newPhotosList };
-            });
+            if (uploadedCount > 0) {
+                const updated = areasRef.current.map(a => {
+                    if (a.id !== areaId) return a;
+                    return { ...a, photos: newPhotosList };
+                });
+                await updateAreas(updated);
+            }
 
-            await updateAreas(updated);
+            if (failedFiles.length > 0) {
+                alert(
+                    uploadedCount > 0
+                        ? `Se subieron ${uploadedCount} de ${fileList.length} fotos. No se pudieron subir: ${failedFiles.join(', ')}.`
+                        : `Error al subir las imágenes (${failedFiles.join(', ')}). Por favor intenta de nuevo.`
+                );
+            }
         } catch (err: any) {
             console.error("Error uploading survey photos to Firebase Storage:", err);
-            alert(`Error al subir las imágenes: ${err?.message || 'Verifica tu conexión a internet.'}`);
+            const msg = err instanceof Error ? err.message : (typeof err === 'string' ? err : 'Intenta nuevamente.');
+            alert(`Error al subir las imágenes: ${msg}`);
         } finally {
             setUploadingAreaId(null);
             setUploadProgress("");
@@ -427,29 +470,48 @@ export function TicketSurveyAreas({ ticket, onChange, onPhotoUpload }: TicketSur
             const { ref, uploadBytes, getDownloadURL } = await import("firebase/storage");
             const { compressImage } = await import("@/lib/image-utils");
 
-            // Compress crisp 2K HD (max 2048px, quality 0.92)
-            const compressedBlob = await compressImage(file, 2048, 0.92);
-            const cleanName = file.name.replace(/\s+/g, '_');
+            // Compress crisp 2K HD (max 2048px, quality 0.92) with safe fallback
+            let compressedBlob: Blob = file;
+            try {
+                compressedBlob = await compressImage(file, 2048, 0.92);
+            } catch (compErr) {
+                console.warn("Compression failed for special photo, using original file:", compErr);
+                compressedBlob = file;
+            }
+
+            const cleanName = (file.name || 'photo.jpg').replace(/[^a-zA-Z0-9._-]/g, '_');
             const prefix = type === 'plate' ? 'placa' : 'tarjeta';
             const filename = `tickets/${ticket.id || 'general'}/surveys/${prefix}_${Date.now()}_${cleanName}`;
             const storageRef = ref(storage, filename);
 
-            await uploadBytes(storageRef, compressedBlob, {
-                contentType: 'image/jpeg',
-                customMetadata: {
-                    ticketId: ticket.id || '',
-                    areaId,
-                    type: prefix
+            let url = "";
+            let lastErr: any;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    await uploadBytes(storageRef, compressedBlob, {
+                        contentType: compressedBlob.type || file.type || 'image/jpeg',
+                        customMetadata: {
+                            ticketId: ticket.id || '',
+                            areaId,
+                            type: prefix
+                        }
+                    });
+                    url = await getDownloadURL(storageRef);
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    if (attempt < 3) await new Promise(r => setTimeout(r, 800 * attempt));
                 }
-            });
+            }
+            if (!url && lastErr) throw lastErr;
 
-            const url = await getDownloadURL(storageRef);
             if (url) {
                 handleAreaChange(areaId, type === 'plate' ? { platePhotoUrl: url } : { boardPhotoUrl: url });
             }
         } catch (err: any) {
             console.error(`Error uploading ${type} photo to Firebase Storage:`, err);
-            alert(`Error al subir la imagen: ${err?.message || 'Verifica tu conexión a internet.'}`);
+            const msg = err instanceof Error ? err.message : (typeof err === 'string' ? err : 'Intenta nuevamente.');
+            alert(`Error al subir la imagen: ${msg}`);
         } finally {
             setUploadingSpecial(null);
             e.target.value = "";
