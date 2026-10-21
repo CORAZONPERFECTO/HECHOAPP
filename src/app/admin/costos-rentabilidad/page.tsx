@@ -2,7 +2,8 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { auth } from "@/lib/firebase";
+import { auth, db } from "@/lib/firebase";
+import { collection, getDocs } from "firebase/firestore";
 import { AppLayout } from "@/components/layout/app-layout";
 import { RoleGuard } from "@/components/layout/role-guard";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -24,6 +25,8 @@ import {
     HourlyRateMetrics
 } from "@/lib/costs-service";
 import { OperationalCost, CostCategory, CostCenter, Fleet, Loan } from "@/types/costs";
+import { Purchase } from "@/types/purchase";
+import { Expense } from "@/types/finance";
 import { 
     DollarSign, 
     Plus, 
@@ -39,7 +42,9 @@ import {
     FileSpreadsheet, 
     Sliders,
     HelpCircle,
-    Loader2
+    Loader2,
+    Wrench,
+    Receipt
 } from "lucide-react";
 
 export default function CostosRentabilidadPage() {
@@ -49,6 +54,12 @@ export default function CostosRentabilidadPage() {
     const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
     const [fleets, setFleets] = useState<Fleet[]>([]);
     const [loans, setLoans] = useState<Loan[]>([]);
+    const [purchases, setPurchases] = useState<Purchase[]>([]);
+    const [expenses, setExpenses] = useState<Expense[]>([]);
+    const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    });
     const [loading, setLoading] = useState(true);
 
     // Filter and modal states
@@ -105,18 +116,22 @@ export default function CostosRentabilidadPage() {
     const loadData = async () => {
         setLoading(true);
         try {
-            const [cData, catData, ccData, fData, lData] = await Promise.all([
+            const [cData, catData, ccData, fData, lData, pSnap, eSnap] = await Promise.all([
                 getOperationalCosts(true),
                 getCostCategories(),
                 getCostCenters(),
                 getFleets(),
-                getLoans()
+                getLoans(),
+                getDocs(collection(db, "purchases")),
+                getDocs(collection(db, "expenses"))
             ]);
             setCosts(cData);
             setCategories(catData);
             setCostCenters(ccData);
             setFleets(fData);
             setLoans(lData);
+            setPurchases(pSnap.docs.map(d => ({ id: d.id, ...d.data() } as Purchase)));
+            setExpenses(eSnap.docs.map(d => ({ id: d.id, ...d.data() } as Expense)));
         } catch (e) {
             console.error("Error loading cost data:", e);
         } finally {
@@ -134,6 +149,49 @@ export default function CostosRentabilidadPage() {
         workingDays,
         dailyHours,
         productiveRatio
+    );
+
+    // Monthly real execution metrics from AI/QR scanned receipts & expenses
+    const toYearMonth = (val: any): string => {
+        if (!val) return "";
+        if (typeof val === "string") return val.slice(0, 7);
+        if (typeof val?.toDate === "function") {
+            const d = val.toDate();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        }
+        if (val instanceof Date) {
+            return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, "0")}`;
+        }
+        return "";
+    };
+
+    const monthPurchases = purchases.filter(p => toYearMonth(p.date) === selectedMonth);
+    const monthExpenses = expenses.filter(e => toYearMonth(e.date) === selectedMonth);
+
+    const realMaterialsTotal = monthPurchases
+        .filter(p => !p.costCategory || p.costCategory === "MATERIALES_DIRECTOS")
+        .reduce((acc, p) => acc + (Number(p.total) || 0), 0);
+    const realFuelTotal = monthPurchases
+        .filter(p => p.costCategory === "FLOTILLA" || p.expenseType === "COMBUSTIBLE")
+        .reduce((acc, p) => acc + (Number(p.total) || 0), 0);
+    const realViaticosTotal = monthPurchases
+        .filter(p => p.costCategory === "VIATICOS_CAMPO")
+        .reduce((acc, p) => acc + (Number(p.total) || 0), 0);
+    const realCapexPurchasedTotal = monthPurchases
+        .filter(p => p.costCategory === "CAPEX_ACTIVOS" || p.expenseType === "CAPEX_EQUIPO")
+        .reduce((acc, p) => acc + (Number(p.total) || 0), 0);
+    const realOpexPurchasesTotal = monthPurchases
+        .filter(p => p.costCategory === "GASTOS_FIJOS" || p.costCategory === "NOMINA")
+        .reduce((acc, p) => acc + (Number(p.total) || 0), 0);
+    const realFinanceExpensesTotal = monthExpenses.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
+    const totalItbisCreditableMonth = monthPurchases
+        .filter(p => p.dgiiData?.documentKind === "NCF_CREDITO_FISCAL" || p.dgiiData?.documentKind === "ECF_CREDITO_FISCAL")
+        .reduce((acc, p) => acc + (Number(p.tax) || 0), 0);
+    const capexAmortizationCosts = costs.filter(c =>
+        c.categoryId === "EQUIPOS_HERRAMIENTAS" ||
+        c.categoryId === "Herramientas" ||
+        (c.name || "").startsWith("Depreciación CAPEX:") ||
+        (c.name || "").startsWith("Amortización CAPEX:")
     );
 
     const handleCreateCost = async (e: React.FormEvent) => {
@@ -414,8 +472,9 @@ export default function CostosRentabilidadPage() {
 
                     {/* Main Tabs */}
                     <Tabs defaultValue="costs" className="w-full">
-                        <TabsList className="grid grid-cols-2 md:grid-cols-4 max-w-2xl mb-6">
+                        <TabsList className="grid grid-cols-2 md:grid-cols-5 max-w-4xl mb-6">
                             <TabsTrigger value="costs">Lista de Costos</TabsTrigger>
+                            <TabsTrigger value="ejecucion">Ejecución Real (Facturas IA)</TabsTrigger>
                             <TabsTrigger value="centers">Centros y Flotillas</TabsTrigger>
                             <TabsTrigger value="simulator">Simulador Costo/Hora</TabsTrigger>
                             <TabsTrigger value="loans">Préstamos / Financiamiento</TabsTrigger>
@@ -676,6 +735,141 @@ export default function CostosRentabilidadPage() {
                                         ))}
                                     </div>
                                 )}
+                            </div>
+                        </TabsContent>
+
+                        {/* Tab 5: Ejecución Real vs. Presupuesto */}
+                        <TabsContent value="ejecucion" className="space-y-4">
+                            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-6">
+                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                                    <div>
+                                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                                            <Receipt className="h-5 w-5 text-emerald-600" />
+                                            Ejecución Real en Comprobantes vs. Estructura Presupuestada
+                                        </h3>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            Conecta automáticamente las facturas extraídas por IA/QR en Tickets y Gastos con tu estructura mensual de costos
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <Label className="text-xs font-bold text-slate-600">Mes Fiscal:</Label>
+                                        <Input
+                                            type="month"
+                                            value={selectedMonth}
+                                            onChange={(e) => setSelectedMonth(e.target.value)}
+                                            className="h-9 w-40 text-xs font-bold"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                                    <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+                                        <div className="text-[10px] font-bold uppercase text-blue-700">Materiales Directos</div>
+                                        <div className="text-lg font-black text-blue-950 mt-1">
+                                            RD$ {realMaterialsTotal.toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-blue-600 mt-0.5">Imputados a Tickets</div>
+                                    </div>
+                                    <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                                        <div className="text-[10px] font-bold uppercase text-amber-800">Combustible / Peajes</div>
+                                        <div className="text-lg font-black text-amber-950 mt-1">
+                                            RD$ {realFuelTotal.toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-amber-700 mt-0.5">Flotilla en Campo</div>
+                                    </div>
+                                    <div className="p-3.5 rounded-xl bg-orange-50/70 border border-orange-200">
+                                        <div className="text-[10px] font-bold uppercase text-orange-800">Viáticos y Dietas</div>
+                                        <div className="text-lg font-black text-orange-950 mt-1">
+                                            RD$ {realViaticosTotal.toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-orange-700 mt-0.5">Personal Técnico</div>
+                                    </div>
+                                    <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200">
+                                        <div className="text-[10px] font-bold uppercase text-purple-800">Inversión CAPEX Mes</div>
+                                        <div className="text-lg font-black text-purple-950 mt-1">
+                                            RD$ {realCapexPurchasedTotal.toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-purple-700 mt-0.5">Herramientas / Activos</div>
+                                    </div>
+                                    <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-200">
+                                        <div className="text-[10px] font-bold uppercase text-slate-600">Gastos OPEX Registrados</div>
+                                        <div className="text-lg font-black text-slate-900 mt-1">
+                                            RD$ {(realOpexPurchasesTotal + realFinanceExpensesTotal).toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 mt-0.5">Facturas + Centro Costos</div>
+                                    </div>
+                                    <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200">
+                                        <div className="text-[10px] font-bold uppercase text-emerald-800">ITBIS Adelantado (606)</div>
+                                        <div className="text-lg font-black text-emerald-950 mt-1">
+                                            RD$ {totalItbisCreditableMonth.toLocaleString("es-DO", { minimumFractionDigits: 0 })}
+                                        </div>
+                                        <div className="text-[10px] text-emerald-700 mt-0.5">Crédito Fiscal B01/E31</div>
+                                    </div>
+                                </div>
+
+                                {/* Comparativa Presupuestado vs Ejecutado */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-slate-800 uppercase">
+                                                Estructura Operativa Fija vs. Gastos Facturados ({selectedMonth})
+                                            </span>
+                                            <span className="text-[11px] font-semibold text-slate-500">
+                                                {monthPurchases.length} facturas | {monthExpenses.length} gastos OPEX
+                                            </span>
+                                        </div>
+                                        <div className="space-y-2 text-xs">
+                                            <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                                                <span className="text-slate-600">Base Mensual Presupuestada (Costos Activos):</span>
+                                                <span className="font-bold text-slate-900">RD$ {metrics.totalRegisteredCosts.toLocaleString("es-DO")}</span>
+                                            </div>
+                                            <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                                                <span className="text-slate-600">Gasto Real Ejecutado en Comprobantes (Sin Materiales Ticket):</span>
+                                                <span className="font-bold text-indigo-700">
+                                                    RD$ {(realFuelTotal + realViaticosTotal + realOpexPurchasesTotal + realFinanceExpensesTotal).toLocaleString("es-DO")}
+                                                </span>
+                                            </div>
+                                            <div className="flex justify-between py-1.5">
+                                                <span className="text-slate-600">Total General Desembolsado en el Mes (Incl. Materiales y CAPEX):</span>
+                                                <span className="font-black text-slate-900">
+                                                    RD$ {(realMaterialsTotal + realFuelTotal + realViaticosTotal + realCapexPurchasedTotal + realOpexPurchasesTotal + realFinanceExpensesTotal).toLocaleString("es-DO")}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Amortizaciones CAPEX Activas */}
+                                    <div className="p-4 rounded-xl border border-purple-200 bg-purple-50/40 space-y-3">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-purple-950 uppercase flex items-center gap-1.5">
+                                                <Wrench className="h-4 w-4 text-purple-700" />
+                                                Cuotas de Amortización CAPEX Activas ({capexAmortizationCosts.length})
+                                            </span>
+                                            <span className="text-xs font-black text-purple-900">
+                                                RD$ {capexAmortizationCosts.reduce((s, c) => s + (Number(c.amount) || 0), 0).toLocaleString("es-DO")}/mes
+                                            </span>
+                                        </div>
+                                        {capexAmortizationCosts.length === 0 ? (
+                                            <p className="text-xs text-purple-800/80 leading-relaxed">
+                                                Cuando registres una factura de compra de herramientas o equipos clasificada como <strong>CAPEX / Herramientas</strong> con el check de sincronización activo, su cuota de depreciación mensual aparecerá automáticamente aquí y se sumará al cálculo de Costo/Hora.
+                                            </p>
+                                        ) : (
+                                            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                                                {capexAmortizationCosts.map(cap => (
+                                                    <div key={cap.id} className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-purple-100 text-xs">
+                                                        <div className="truncate pr-2">
+                                                            <div className="font-bold text-slate-800 truncate">{cap.name}</div>
+                                                            <div className="text-[10px] text-slate-500 truncate">{cap.description}</div>
+                                                        </div>
+                                                        <span className="font-black text-purple-800 shrink-0">
+                                                            RD$ {Number(cap.amount || 0).toLocaleString("es-DO")}/mes
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
                             </div>
                         </TabsContent>
                     </Tabs>
