@@ -93,11 +93,18 @@ export function buildFormato606(purchases: Purchase[], rncEmpresa: string = "131
         const fecha = formatDateToAAAAMMDD(p.date || p.createdAt);
         
         const isEquipmentOrAsset = p.expenseType === "CAPEX_EQUIPO";
-        const isServices = p.items?.some(i => i.description.toLowerCase().includes("servicio") || i.description.toLowerCase().includes("instalacion"));
+        const isServices = p.items?.some(i =>
+            i.classification === "SERVICIO" ||
+            i.description.toLowerCase().includes("servicio") ||
+            i.description.toLowerCase().includes("instalacion")
+        );
 
-        const tipoBienesServicios = isEquipmentOrAsset ? "10" : (isServices ? "02" : "09");
+        const tipoBienesServicios = p.dgiiData?.taxType || (isEquipmentOrAsset ? "10" : (isServices ? "02" : "09"));
         const monto = Number(p.subtotal || p.total || 0);
-        const itbis = Number(p.tax || 0);
+        const propina = Number(p.propinaLegal || p.dgiiData?.propinaLegal || 0);
+        const iscVal = Number(p.isc || p.dgiiData?.isc || 0);
+        const otrosImp = Number(p.otherTaxes || p.dgiiData?.otherTaxes || 0);
+        const itbis = Math.max(0, Number(p.tax || 0) - propina - iscVal - otrosImp);
 
         const montoServicios = isServices ? monto : 0;
         const montoBienes = !isServices ? monto : 0;
@@ -125,10 +132,10 @@ export function buildFormato606(purchases: Purchase[], rncEmpresa: string = "131
             tipoRetencionIsr: "",
             montoRetencionRenta: p.dgiiData?.isrWithheld || 0,
             isrPercibido: 0,
-            isc: 0,
-            otrosImpuestos: 0,
-            propinaLegal: 0,
-            formaPago: mapPaymentMethodToDgii(p.paymentMethod)
+            isc: iscVal,
+            otrosImpuestos: otrosImp,
+            propinaLegal: propina,
+            formaPago: p.dgiiData?.paymentMethodCode || mapPaymentMethodToDgii(p.paymentMethod)
         });
     });
 

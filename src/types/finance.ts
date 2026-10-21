@@ -311,6 +311,11 @@ export interface Expense {
     category: ExpenseCategory;
     subcategory: string;
     amount: number;
+    taxAmount?: number;
+    providerName?: string;
+    rnc?: string;
+    ncf?: string;
+    documentKind?: string;
     description: string;
     date: Timestamp;
     receiptUrl?: string;

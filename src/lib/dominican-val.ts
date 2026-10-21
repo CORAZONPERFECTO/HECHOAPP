@@ -79,16 +79,17 @@ export function validateRNCorCedula(id: string): boolean {
 
 /**
  * Validates an Electronic NCF (e-NCF).
- * Format: starts with 'E', followed by exactly 10 digits.
+ * Official DGII e-CF format: 'E' + 2 type digits (31..47) + 10 sequence digits (13 chars total),
+ * or shortened 11-character format ('E' + 10 digits).
  */
 export function validateENCF(eNcf: string): boolean {
     const clean = eNcf.trim().toUpperCase();
-    return /^E\d{10}$/.test(clean);
+    return /^E\d{10,12}$/.test(clean);
 }
 
 /**
  * Validates a Traditional NCF.
- * Format: starts with 'B', followed by exactly 10 digits.
+ * Format: starts with 'B', followed by 10 digits (11 chars total, e.g. B0100000001).
  */
 export function validateNCF(ncf: string): boolean {
     const clean = ncf.trim().toUpperCase();
