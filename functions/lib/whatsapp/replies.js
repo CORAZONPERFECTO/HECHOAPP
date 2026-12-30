@@ -1,8 +1,30 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.buildPhase1Reply = buildPhase1Reply;
+exports.parsePhase2Intent = parsePhase2Intent;
+exports.buildUnauthorizedReply = buildUnauthorizedReply;
+exports.buildTicketListReply = buildTicketListReply;
+exports.buildTicketDetailReply = buildTicketDetailReply;
+exports.buildProjectListReply = buildProjectListReply;
+exports.buildHelpReply = buildHelpReply;
+const ROLE_LABELS = {
+    ADMIN: "Administrador",
+    GERENTE: "Gerente",
+    GERENTE_TICKETS: "Gerente de Tickets",
+    SUPERVISOR: "Supervisor",
+    TECNICO: "Técnico",
+    CONTRATISTA: "Contratista",
+};
+const STATUS_LABELS = {
+    OPEN: "Pendiente",
+    IN_PROGRESS: "En ejecución",
+    WAITING_CLIENT: "Esperando cliente",
+    WAITING_PARTS: "Esperando repuestos",
+    COMPLETED: "Completado",
+    CANCELLED: "Cancelado",
+};
 /**
- * Pure reply builder for Phase 1 connectivity testing (text + interactive reply buttons).
+ * Pure reply builder kept from Phase 1 for backwards compatibility and tests.
  */
 function buildPhase1Reply(doc) {
     const greetingName = doc.contactName ? ` ${doc.contactName}` : "";
@@ -36,6 +58,175 @@ function buildPhase1Reply(doc) {
             { id: "phase1_status", title: "Probar estado" },
             { id: "phase1_help", title: "Ver ayuda" },
         ],
+    };
+}
+/**
+ * Deterministic intent parser for Phase 2 (zero AI cost).
+ */
+function parsePhase2Intent(doc) {
+    const replyId = (doc.interactiveReplyId || "").trim();
+    if (replyId.startsWith("ticket_select:")) {
+        return { type: "SELECT_TICKET", ticketId: replyId.slice("ticket_select:".length) };
+    }
+    if (replyId === "menu_tickets")
+        return { type: "LIST_TICKETS" };
+    if (replyId === "menu_projects")
+        return { type: "LIST_PROJECTS" };
+    if (replyId === "menu_help")
+        return { type: "HELP" };
+    const rawText = (doc.text || "").trim();
+    const lower = rawText
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+    const searchMatch = rawText.match(/^(?:buscar|busca|villa|cliente)\s+(.+)$/i);
+    if (searchMatch && searchMatch[1]?.trim()) {
+        return { type: "SEARCH_TICKETS", query: searchMatch[1].trim() };
+    }
+    if (/^(proyecto|proyectos|obras?)$/.test(lower)) {
+        return { type: "LIST_PROJECTS" };
+    }
+    if (/^(ayuda|help|comandos|\?)$/.test(lower)) {
+        return { type: "HELP" };
+    }
+    // Default for greetings ("hola", "tickets", "mis ordenes", etc.)
+    return { type: "LIST_TICKETS" };
+}
+function buildUnauthorizedReply() {
+    return {
+        kind: "text",
+        body: `🔒 Este número no está autorizado para operar en *HECHO App*.\n\n` +
+            `Si eres colaborador de HECHO SRL, solicita a tu supervisor verificar tu teléfono y estado activo en el sistema.`,
+    };
+}
+function buildTicketListReply(collaborator, tickets, searchQuery) {
+    const roleLabel = ROLE_LABELS[collaborator.role] || collaborator.role;
+    const headerScope = searchQuery
+        ? `Búsqueda: "${searchQuery}"`
+        : collaborator.isManager
+            ? "Órdenes activas (Gerencia)"
+            : "Tus órdenes asignadas";
+    if (tickets.length === 0) {
+        const emptyMsg = searchQuery
+            ? `No encontré órdenes activas para *"${searchQuery}"*.`
+            : collaborator.isManager
+                ? `No hay órdenes activas registradas en este momento.`
+                : `No tienes órdenes activas asignadas en este momento.`;
+        return {
+            kind: "buttons",
+            body: `👋 Hola *${collaborator.name}* (${roleLabel}).\n\n${emptyMsg}`,
+            buttons: [
+                { id: "menu_tickets", title: "Ver órdenes" },
+                { id: "menu_projects", title: "Ver proyectos" },
+                { id: "menu_help", title: "Ayuda" },
+            ],
+            footer: "HECHO App • Fase 2",
+        };
+    }
+    const rows = tickets.slice(0, 10).map((t) => {
+        const villaPart = t.specificLocation || t.locationName;
+        const statusLabel = STATUS_LABELS[t.status] || t.status;
+        return {
+            id: `ticket_select:${t.id}`,
+            title: t.ticketNumber.slice(0, 24),
+            description: `${t.clientName} • ${villaPart} (${statusLabel})`.slice(0, 72),
+        };
+    });
+    const hintLine = collaborator.isManager
+        ? `\n💡 También puedes escribir: *buscar Villa 12* o *buscar <cliente>*.`
+        : `\nToca el botón inferior para elegir una orden y ver su detalle.`;
+    return {
+        kind: "list",
+        header: headerScope,
+        body: `👋 Hola *${collaborator.name}* (${roleLabel}).\n` +
+            `Tienes *${tickets.length}* ${tickets.length === 1 ? "orden activa" : "órdenes activas"} disponible(s).${hintLine}`,
+        footer: "HECHO App • Identificación verificada",
+        buttonText: "Seleccionar orden",
+        sections: [
+            {
+                title: searchQuery ? "Resultados encontrados" : "Órdenes activas",
+                rows,
+            },
+        ],
+    };
+}
+function buildTicketDetailReply(collaborator, ticket) {
+    const statusLabel = STATUS_LABELS[ticket.status] || ticket.status;
+    const locationLine = [ticket.locationName, ticket.specificLocation, ticket.locationArea]
+        .filter(Boolean)
+        .join(" • ");
+    const checklistLine = ticket.checklistTotal > 0
+        ? `${ticket.checklistCompleted}/${ticket.checklistTotal} ítems completados`
+        : "Sin checklist cargado";
+    const lines = [
+        `📋 *Orden ${ticket.ticketNumber}*${ticket.isSubticket && ticket.parentTicketNumber ? ` (Subticket de ${ticket.parentTicketNumber})` : ""}`,
+        `• *Cliente:* ${ticket.clientName}`,
+        `• *Ubicación / Villa:* ${locationLine || "No especificada"}`,
+        `• *Servicio:* ${ticket.serviceType}`,
+        `• *Estado:* ${statusLabel} (${ticket.priority})`,
+        ...(collaborator.isManager && ticket.technicianName ? [`• *Técnico:* ${ticket.technicianName}`] : []),
+        `• *Checklist:* ${checklistLine}`,
+        `• *Fotos registradas:* ${ticket.photosCount}`,
+        `• *Diagnóstico:* ${ticket.hasDiagnosis ? "Registrado" : "Pendiente"}`,
+        ...(ticket.description ? [`\n📝 *Descripción:* ${ticket.description.slice(0, 240)}`] : []),
+        `\n_(En Fase 3 podrás reportar avance por texto/voz directamente sobre esta orden.)_`,
+    ];
+    return {
+        kind: "buttons",
+        body: lines.join("\n"),
+        buttons: [
+            { id: "menu_tickets", title: "Mis órdenes" },
+            { id: "menu_projects", title: "Mis proyectos" },
+            { id: "menu_help", title: "Ayuda" },
+        ],
+        footer: "HECHO App • Solo lectura (Fase 2)",
+    };
+}
+function buildProjectListReply(collaborator, projects) {
+    if (projects.length === 0) {
+        return {
+            kind: "buttons",
+            body: `📁 *${collaborator.name}*, no tienes proyectos activos asignados en este momento.`,
+            buttons: [
+                { id: "menu_tickets", title: "Ver órdenes" },
+                { id: "menu_help", title: "Ayuda" },
+            ],
+            footer: "HECHO App • Fase 2",
+        };
+    }
+    const lines = projects.slice(0, 10).map((p, idx) => {
+        const pct = p.progressPercent !== null ? ` (${p.progressPercent}%)` : "";
+        return `${idx + 1}. *${p.name}* — ${p.clientName} / ${p.locationName}${pct}`;
+    });
+    return {
+        kind: "buttons",
+        body: `🏗️ *Proyectos activos (${projects.length}):*\n\n${lines.join("\n")}`,
+        buttons: [
+            { id: "menu_tickets", title: "Ver órdenes" },
+            { id: "menu_help", title: "Ayuda" },
+        ],
+        footer: "HECHO App • Fase 2",
+    };
+}
+function buildHelpReply(collaborator) {
+    const roleLabel = ROLE_LABELS[collaborator.role] || collaborator.role;
+    const managerTip = collaborator.isManager
+        ? `• *buscar <villa o cliente>* — filtra órdenes por villa, zona, cliente o número\n`
+        : `• *buscar <texto>* — filtra entre tus órdenes asignadas\n`;
+    return {
+        kind: "buttons",
+        body: `ℹ️ *HECHO App por WhatsApp — Ayuda (Fase 2)*\n` +
+            `Usuario verificado: *${collaborator.name}* (${roleLabel})\n\n` +
+            `Comandos disponibles:\n` +
+            `• *tickets* — ver tus órdenes activas\n` +
+            `• *proyectos* — ver tus proyectos activos\n` +
+            managerTip +
+            `• *ayuda* — mostrar este menú`,
+        buttons: [
+            { id: "menu_tickets", title: "Ver órdenes" },
+            { id: "menu_projects", title: "Ver proyectos" },
+        ],
+        footer: "HECHO SRL • Fase 2",
     };
 }
 //# sourceMappingURL=replies.js.map

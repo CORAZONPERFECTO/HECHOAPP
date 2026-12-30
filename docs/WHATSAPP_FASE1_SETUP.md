@@ -30,12 +30,12 @@ firebase functions:secrets:set WHATSAPP_PHONE_NUMBER_ID
 
 ---
 
-## 3. Desplegar únicamente las 2 funciones de la Fase 1
+## 3. Desplegar únicamente las funciones de WhatsApp Ops (Fases 1 y 2)
 
-Cuando autorices el despliegue de prueba, despliega **solo** estas dos funciones nuevas (no toca el resto de tus Cloud Functions):
+Cuando autorices el despliegue de prueba, despliega **solo** estas funciones nuevas (no toca el resto de tus Cloud Functions):
 
 ```bash
-firebase deploy --only functions:whatsappOpsWebhook,functions:onWhatsappInboxCreated
+firebase deploy --only functions:whatsappOpsWebhook,functions:onWhatsappInboxCreated,functions:onUserPhoneSync
 ```
 
 Al terminar, la terminal te mostrará la URL pública de **`whatsappOpsWebhook`**, por ejemplo:
@@ -54,16 +54,20 @@ Al terminar, la terminal te mostrará la URL pública de **`whatsappOpsWebhook`*
 
 ---
 
-## 5. Prueba en vivo (Criterios de Aceptación Fase 1)
+## 5. Prueba en vivo (Fases 1 y 2)
 
-1. Desde tu WhatsApp (agregado en la lista de prueba), envía un mensaje al número de prueba oficial de Meta, por ejemplo: `Hola prueba`.
-2. En pocos segundos deberías recibir:
-   - Saludo personalizado confirmando la conexión con **HECHO App (Fase 1)**.
-   - Dos botones interactivos: **`Probar estado`** y **`Ver ayuda`**.
-3. Toca **`Probar estado`** y verifica que responda confirmando HMAC-SHA256, idempotencia por `wamid` y motor asíncrono.
-4. En **Firebase Console → Firestore**, verifica:
-   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"` y `replyMetaMessageId`.
-   - `whatsapp_ops_logs` con los eventos `MESSAGE_QUEUED` y `MESSAGE_PROCESSED` (y `latencyMs`).
+1. Verifica que tu usuario en Firestore (`users/{uid}`) tenga tu número de WhatsApp en el campo `telefono` y `activo: true`.
+2. Desde tu WhatsApp (agregado en la lista de prueba de Meta), envía `hola` al número de prueba oficial.
+3. En pocos segundos deberías recibir:
+   - Saludo personalizado con tu nombre y rol verificado.
+   - Una **Lista Interactiva** con tus órdenes activas (`TK-...` + cliente/villa).
+   - Al tocar una orden, recibirás su ficha resumida (sin datos financieros si eres técnico).
+   - Si eres Admin/Gerente, prueba escribir **`buscar Villa`** o **`buscar <nombre de cliente>`**.
+4. Si escribes desde un número no registrado en `users`, debe responder con rechazo seguro y registrar `UNAUTHORIZED_PHONE` en `whatsapp_ops_logs`.
+5. En **Firebase Console → Firestore**, verifica:
+   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"`, `collaboratorUid` y `replyMetaMessageId`.
+   - `whatsapp_phone_index/{e164}` poblado automáticamente.
+   - `whatsapp_ops_logs` con `MESSAGE_QUEUED`, `COLLABORATOR_IDENTIFIED`, `CONTEXT_VIEWED` y `MESSAGE_PROCESSED`.
 
 ---
 
@@ -72,6 +76,6 @@ Al terminar, la terminal te mostrará la URL pública de **`whatsappOpsWebhook`*
 - **Pausa inmediata (sin borrar funciones):** configurar `WHATSAPP_OPS_ENABLED=false` y redesplegar `onWhatsappInboxCreated` (el webhook sigue devolviendo `200 OK` a Meta pero no procesa ni responde mensajes).
 - **Reversión total en Firebase:**
   ```bash
-  firebase functions:delete whatsappOpsWebhook onWhatsappInboxCreated
+  firebase functions:delete whatsappOpsWebhook onWhatsappInboxCreated onUserPhoneSync
   ```
 - **Reversión en Git:** `master` permanece completamente intacto porque todo vive en la rama `feat/whatsapp-ai-ops`.
