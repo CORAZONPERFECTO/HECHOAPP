@@ -4,7 +4,17 @@ exports.syncInvoiceToErp = exports.convertQuoteToInvoiceErp = exports.syncQuoteT
 const https_1 = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const service_1 = require("./service");
+const auth_1 = require("../utils/auth");
 const getDb = () => admin.firestore();
+// ERPNext is configured with USD as the base currency.
+// We always send USD to avoid exchange rate configuration issues.
+// If the quote is in DOP, we convert at a fixed fallback rate.
+const DOP_TO_USD_FALLBACK = 0.0167; // ~59.9 DOP = 1 USD
+function toUsd(amount, currency) {
+    if (currency === "USD")
+        return amount;
+    return Math.round(amount * DOP_TO_USD_FALLBACK * 100) / 100;
+}
 // ---------------------------------------------------------------------------
 // syncQuoteToErp
 // Called from the frontend when the user wants to push a Firestore quote
@@ -12,8 +22,7 @@ const getDb = () => admin.firestore();
 // ---------------------------------------------------------------------------
 exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
     var _a;
-    if (!req.auth)
-        throw new https_1.HttpsError("unauthenticated", "Debes iniciar sesión.");
+    await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { quoteId } = req.data;
     if (!quoteId)
         throw new https_1.HttpsError("invalid-argument", "quoteId es requerido.");
@@ -35,13 +44,14 @@ exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
         if ((_a = quote.validUntil) === null || _a === void 0 ? void 0 : _a.seconds) {
             validTill = new Date(quote.validUntil.seconds * 1000).toISOString().split("T")[0];
         }
+        const currency = quote.currency || "DOP";
         const erpItems = (quote.items || []).map((item) => {
             var _a, _b, _c, _d;
             return ({
                 item_code: item.itemCode || "Servicio Tecnico",
                 item_name: item.description,
                 qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: (_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0,
+                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, currency),
                 description: item.description,
                 uom: item.uom || "Unit",
             });
@@ -49,14 +59,14 @@ exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
         if (erpItems.length === 0) {
             throw new https_1.HttpsError("failed-precondition", "La cotización no tiene ítems.");
         }
-        // 3. Create Quotation in ERPNext
+        // 3. Create Quotation in ERPNext (always in USD)
         const quotation = await service_1.erpNextService.createQuotation({
             party_name: erpCustomer,
             transaction_date: today,
             valid_till: validTill,
             items: erpItems,
-            currency: quote.currency === "USD" ? "USD" : "DOP",
-            remarks: `Sincronizado desde HECHOAPP – Cotización ${quote.number || quoteId}`,
+            currency: "USD",
+            remarks: `Sincronizado desde HECHOAPP – Cotización ${quote.number || quoteId}${currency === "DOP" ? " (convertido de DOP)" : ""}`,
         });
         // 4. Write back the ERPNext reference to Firestore
         await quoteSnap.ref.update({
@@ -78,8 +88,7 @@ exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
 // corresponding Sales Invoice in ERPNext (draft).
 // ---------------------------------------------------------------------------
 exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
-    if (!req.auth)
-        throw new https_1.HttpsError("unauthenticated", "Debes iniciar sesión.");
+    const caller = await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { quoteId } = req.data;
     if (!quoteId)
         throw new https_1.HttpsError("invalid-argument", "quoteId es requerido.");
@@ -99,25 +108,26 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
             rnc: quote.clientRnc,
             email: quote.clientEmail,
         });
-        // 2. Map items
+        // 2. Map items (always in USD for ERPNext)
+        const currency = quote.currency || "DOP";
         const erpItems = (quote.items || []).map((item) => {
             var _a, _b, _c, _d;
             return ({
                 item_code: item.itemCode || "Servicio Tecnico",
                 item_name: item.description,
                 qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: (_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0,
+                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, currency),
                 description: item.description,
                 uom: item.uom || "Unit",
             });
         });
-        // 3. Create Sales Invoice in ERPNext (Draft)
+        // 3. Create Sales Invoice in ERPNext (Draft, always in USD)
         const invoice = await service_1.erpNextService.createSalesInvoice({
             customer: erpCustomer,
             posting_date: today,
             due_date: today,
             items: erpItems,
-            currency: quote.currency === "USD" ? "USD" : "DOP",
+            currency: "USD",
             docstatus: 0,
             po_no: quote.number || quoteId,
             remarks: `Convertida desde Cotización ${quote.number || quoteId} – HECHOAPP`,
@@ -143,7 +153,7 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
             erpSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            createdBy: req.auth.uid,
+            createdBy: caller.uid,
         });
         // 5. Mark quote as CONVERTED
         await quoteSnap.ref.update({
@@ -169,8 +179,7 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
 // ---------------------------------------------------------------------------
 exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
     var _a;
-    if (!req.auth)
-        throw new https_1.HttpsError("unauthenticated", "Debes iniciar sesión.");
+    await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { invoiceId } = req.data;
     if (!invoiceId)
         throw new https_1.HttpsError("invalid-argument", "invoiceId es requerido.");
@@ -191,13 +200,14 @@ exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
             name: invoice.clientName,
             rnc: invoice.clientRnc,
         });
+        const invCurrency = invoice.currency || "DOP";
         const erpItems = (invoice.items || []).map((item) => {
             var _a, _b, _c, _d;
             return ({
                 item_code: item.itemCode || "Servicio Tecnico",
                 item_name: item.description,
                 qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: (_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0,
+                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, invCurrency),
                 description: item.description,
                 uom: item.uom || "Unit",
             });
@@ -207,7 +217,7 @@ exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
             posting_date: today,
             due_date: dueDate,
             items: erpItems,
-            currency: invoice.currency === "USD" ? "USD" : "DOP",
+            currency: "USD",
             docstatus: 0,
             po_no: invoice.number || invoiceId,
             remarks: `Sincronizado desde HECHOAPP – Factura ${invoice.number || invoiceId}`,

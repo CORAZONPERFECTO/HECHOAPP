@@ -84,8 +84,7 @@ export default function TicketAnalyticsPage() {
         if (!analytics || tickets.length === 0) return;
 
         try {
-            const XLSX = await import("xlsx");
-            const workbook = XLSX.utils.book_new();
+            const { exportSheetsToExcel } = await import("@/lib/excel-utils");
 
             // Sheet 1: Tickets Summary
             const ticketsData = tickets.map(t => ({
@@ -98,8 +97,6 @@ export default function TicketAnalyticsPage() {
                 Fecha: t.createdAt ? new Date((t.createdAt as any).seconds * 1000).toLocaleDateString() : '',
                 Técnico: t.technicianName || 'Sin asignar'
             }));
-            const ticketsSheet = XLSX.utils.json_to_sheet(ticketsData);
-            XLSX.utils.book_append_sheet(workbook, ticketsSheet, "Tickets");
 
             // Sheet 2: Technician Performance
             const techData = analytics.technicians.map(t => ({
@@ -108,8 +105,6 @@ export default function TicketAnalyticsPage() {
                 Tiempo_Promedio_Horas: parseFloat(t.avgResolutionTime.toFixed(1)),
                 Satisfacción: t.avgRating || 0
             }));
-            const techSheet = XLSX.utils.json_to_sheet(techData);
-            XLSX.utils.book_append_sheet(workbook, techSheet, "Rendimiento Técnicos");
 
             // Sheet 3: Materials
             const matData = analytics.materials.map(m => ({
@@ -118,12 +113,17 @@ export default function TicketAnalyticsPage() {
                 Frecuencia_Uso: m.frequency,
                 Costo_Promedio_Ticket: parseFloat(m.avgCostPerTicket.toFixed(2))
             }));
-            const matSheet = XLSX.utils.json_to_sheet(matData);
-            XLSX.utils.book_append_sheet(workbook, matSheet, "Materiales");
 
             // Download
             const dateStr = new Date().toISOString().split('T')[0];
-            XLSX.writeFile(workbook, `Reporte_Tickets_${dateStr}.xlsx`);
+            await exportSheetsToExcel(
+                [
+                    { name: "Tickets", data: ticketsData },
+                    { name: "Rendimiento Técnicos", data: techData },
+                    { name: "Materiales", data: matData },
+                ],
+                `Reporte_Tickets_${dateStr}`
+            );
 
         } catch (error) {
             console.error("Error exporting to Excel:", error);

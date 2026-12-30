@@ -1,3 +1,5 @@
+import { authFetch } from "@/lib/api-client";
+
 export interface WhatsAppPayload {
     toPhone: string;
     clientName: string;
@@ -14,7 +16,7 @@ export interface WhatsAppPayload {
  */
 export async function sendWhatsAppNotification(payload: WhatsAppPayload): Promise<boolean> {
     try {
-        const response = await fetch("/api/whatsapp", {
+        const response = await authFetch("/api/whatsapp", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",

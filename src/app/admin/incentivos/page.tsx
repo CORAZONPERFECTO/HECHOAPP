@@ -200,8 +200,7 @@ export default function IncentivosAdminPage() {
     // Export to Excel
     const handleExportExcel = async () => {
         try {
-            const XLSX = await import("xlsx");
-            const workbook = XLSX.utils.book_new();
+            const { exportToExcel } = await import("@/lib/excel-utils");
 
             const rows = incentives.map((i, idx) => ({
                 No: idx + 1,
@@ -221,9 +220,7 @@ export default function IncentivosAdminPage() {
                 Periodo: i.periodId
             }));
 
-            const sheet = XLSX.utils.json_to_sheet(rows);
-            XLSX.utils.book_append_sheet(workbook, sheet, "Incentivos Operacionales");
-            XLSX.writeFile(workbook, `Reporte_Incentivos_HECHO_${new Date().toISOString().slice(0, 10)}.xlsx`);
+            await exportToExcel(rows, `Reporte_Incentivos_HECHO_${new Date().toISOString().slice(0, 10)}`, "Incentivos Operacionales");
         } catch (e: any) {
             alert("Error al exportar: " + e.message);
         }

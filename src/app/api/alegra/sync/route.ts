@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/firebase";
-import { doc, getDoc, updateDoc, serverTimestamp, Timestamp } from "firebase/firestore";
+import * as admin from "firebase-admin";
 import { getAlegraConfig, createAlegraInvoiceFromQuote, createAlegraEstimateFromQuote } from "@/lib/alegra-service";
 import { Quote } from "@/types/finance";
-import { requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
+import { getAdminApp, requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
 
 export const runtime = "nodejs";
 
@@ -18,11 +17,12 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ success: false, error: "Se requiere quoteId." }, { status: 400 });
         }
 
-        // 1. Fetch Quote from Firestore
-        const quoteRef = doc(db, "quotes", quoteId);
-        const quoteSnap = await getDoc(quoteRef);
+        // 1. Fetch Quote from Firestore via Admin SDK
+        const db = admin.firestore(getAdminApp());
+        const quoteRef = db.collection("quotes").doc(quoteId);
+        const quoteSnap = await quoteRef.get();
 
-        if (!quoteSnap.exists()) {
+        if (!quoteSnap.exists) {
             return NextResponse.json({ success: false, error: "Cotización no encontrada en Firestore." }, { status: 404 });
         }
 
@@ -46,19 +46,19 @@ export async function POST(req: NextRequest) {
         let result: any;
         if (action === "estimate") {
             result = await createAlegraEstimateFromQuote(config, quoteData);
-            await updateDoc(quoteRef, {
+            await quoteRef.update({
                 alegraEstimateId: result.id,
                 alegraEstimateNumber: result.numberTemplate?.fullNumber || `COT-${result.id}`,
                 alegraEstimateUrl: result.url,
-                alegraSyncedAt: serverTimestamp(),
+                alegraSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
         } else {
             result = await createAlegraInvoiceFromQuote(config, quoteData);
-            await updateDoc(quoteRef, {
+            await quoteRef.update({
                 alegraInvoiceId: result.id,
                 alegraInvoiceNumber: result.numberTemplate?.fullNumber || `FAC-${result.id}`,
                 alegraInvoiceUrl: result.url,
-                alegraSyncedAt: serverTimestamp(),
+                alegraSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
                 status: "CONVERTED",
             });
         }

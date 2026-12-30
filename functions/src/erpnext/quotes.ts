@@ -1,6 +1,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
 import { erpNextService } from "./service";
+import { requireCallerRole, MANAGER_ROLES } from "../utils/auth";
 
 const getDb = () => admin.firestore();
 
@@ -20,7 +21,7 @@ function toUsd(amount: number, currency: string): number {
 // to ERPNext as a Quotation draft.
 // ---------------------------------------------------------------------------
 export const syncQuoteToErp = onCall(async (req) => {
-    if (!req.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+    await requireCallerRole(req.auth, MANAGER_ROLES);
 
     const { quoteId } = req.data as { quoteId: string };
     if (!quoteId) throw new HttpsError("invalid-argument", "quoteId es requerido.");
@@ -92,7 +93,7 @@ export const syncQuoteToErp = onCall(async (req) => {
 // corresponding Sales Invoice in ERPNext (draft).
 // ---------------------------------------------------------------------------
 export const convertQuoteToInvoiceErp = onCall(async (req) => {
-    if (!req.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+    const caller = await requireCallerRole(req.auth, MANAGER_ROLES);
 
     const { quoteId } = req.data as { quoteId: string };
     if (!quoteId) throw new HttpsError("invalid-argument", "quoteId es requerido.");
@@ -161,7 +162,7 @@ export const convertQuoteToInvoiceErp = onCall(async (req) => {
             erpSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            createdBy: req.auth.uid,
+            createdBy: caller.uid,
         });
 
         // 5. Mark quote as CONVERTED
@@ -189,7 +190,7 @@ export const convertQuoteToInvoiceErp = onCall(async (req) => {
 // For manually-created Firestore invoices that need to be pushed to ERPNext.
 // ---------------------------------------------------------------------------
 export const syncInvoiceToErp = onCall(async (req) => {
-    if (!req.auth) throw new HttpsError("unauthenticated", "Debes iniciar sesión.");
+    await requireCallerRole(req.auth, MANAGER_ROLES);
 
     const { invoiceId } = req.data as { invoiceId: string };
     if (!invoiceId) throw new HttpsError("invalid-argument", "invoiceId es requerido.");

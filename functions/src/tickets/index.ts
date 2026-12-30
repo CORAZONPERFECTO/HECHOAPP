@@ -1,6 +1,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
 import { Ticket, TicketStatus, TicketOrigin, EventType, TicketPriority, ServiceType } from "../types/schema";
+import { requireCallerRole, MANAGER_ROLES } from "../utils/auth";
 
 const db = admin.firestore();
 
@@ -17,18 +18,9 @@ interface CreateTicketData {
  * This function is designed to be called via HTTPS or directly from other internal functions.
  */
 export const createTicketFromChannel = onCall(async (request) => {
-    // 🔴 SEGURIDAD AÑADIDA: Requerir autenticación
-    if (!request.auth) {
-        throw new HttpsError("unauthenticated", "Debes estar autenticado para crear tickets.");
-    }
-    const callerDoc = await admin.firestore().collection("users").doc(request.auth.uid).get();
-    const role = callerDoc.data()?.role;
-    if (role !== "ADMIN" && role !== "MANAGER") {
-        throw new HttpsError("permission-denied", "Solo ADMIN o MANAGER pueden usar este endpoint.");
-    }
+    const caller = await requireCallerRole(request.auth, MANAGER_ROLES);
 
     const data = request.data as CreateTicketData;
-    const context = { auth: request.auth };
     // 1. Validate Input
     if (!data.channel || !data.nombreCliente || !data.mensajeInicial) {
         throw new HttpsError("invalid-argument", "Missing required fields: channel, nombreCliente, mensajeInicial");
@@ -60,7 +52,8 @@ export const createTicketFromChannel = onCall(async (request) => {
         // 3. Generate Ticket Code (Simple Counter or Random for now)
         // Ideally, use a distributed counter or transaction.
         const ticketCount = (await db.collection("tickets").count().get()).data().count;
-        const code = `TCK-2025-${String(ticketCount + 1).padStart(4, "0")}`;
+        const currentYear = new Date().getFullYear();
+        const code = `TCK-${currentYear}-${String(ticketCount + 1).padStart(4, "0")}`;
 
         // 4. Create Ticket
         const newTicket: Partial<Ticket> = {
@@ -73,7 +66,7 @@ export const createTicketFromChannel = onCall(async (request) => {
             origen: data.channel,
             clientId,
             locationId: "PENDING", // Needs triage
-            creadoPorId: context.auth?.uid || "SYSTEM",
+            creadoPorId: caller.uid,
             canalContactoDetalle: data.numeroContacto,
             externalConversationId: data.externalId,
             createdAt: admin.firestore.FieldValue.serverTimestamp() as any,
@@ -85,7 +78,7 @@ export const createTicketFromChannel = onCall(async (request) => {
         // 5. Create Initial Event
         await db.collection("ticketEvents").add({
             ticketId: ticketRef.id,
-            usuarioId: context.auth?.uid || "SYSTEM",
+            usuarioId: caller.uid,
             tipoEvento: "CREACION" as EventType,
             descripcion: `Ticket creado desde ${data.channel}`,
             fechaEvento: admin.firestore.FieldValue.serverTimestamp(),
@@ -110,22 +103,15 @@ interface CreateTicketInternalData {
 }
 
 export const createTicket = onCall(async (request) => {
-    // 🔴 SEGURIDAD AÑADIDA: Requerir autenticación y rol
-    if (!request.auth) {
-        throw new HttpsError("unauthenticated", "Debes estar autenticado para crear tickets.");
-    }
-    const callerDoc = await admin.firestore().collection("users").doc(request.auth.uid).get();
-    const role = callerDoc.data()?.role;
-    if (role !== "ADMIN" && role !== "MANAGER") {
-        throw new HttpsError("permission-denied", "Solo ADMIN o MANAGER pueden crear tickets.");
-    }
+    const caller = await requireCallerRole(request.auth, MANAGER_ROLES);
 
     const data = request.data as CreateTicketInternalData;
-    const auth = request.auth;
+    const auth = { uid: caller.uid };
 
     try {
         const ticketCount = (await db.collection("tickets").count().get()).data().count;
-        const code = `TCK-2025-${String(ticketCount + 1).padStart(4, "0")}`;
+        const currentYear = new Date().getFullYear();
+        const code = `TCK-${currentYear}-${String(ticketCount + 1).padStart(4, "0")}`;
 
         const newTicket: Partial<Ticket> = {
             codigo: code,

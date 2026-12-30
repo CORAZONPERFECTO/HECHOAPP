@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import * as XLSX from "xlsx";
+import { readExcelFile } from "@/lib/excel-utils";
 import { collection, getDocs, query, where, addDoc, updateDoc, doc, serverTimestamp, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -42,11 +42,7 @@ export function ServiceImporter() {
         setProgress(0);
 
         try {
-            const data = await file.arrayBuffer();
-            const workbook = XLSX.read(data, { type: "array" });
-            const sheetName = workbook.SheetNames[0];
-            const worksheet = workbook.Sheets[sheetName];
-            const jsonData = XLSX.utils.sheet_to_json<any>(worksheet);
+            const jsonData = await readExcelFile<any>(file);
 
             if (jsonData.length === 0) {
                 throw new Error("El archivo está vacío.");

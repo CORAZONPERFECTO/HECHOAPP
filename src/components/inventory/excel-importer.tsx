@@ -2,7 +2,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import * as XLSX from "xlsx";
+import { exportToExcel, readExcelFile } from "@/lib/excel-utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -13,20 +13,21 @@ import { createProduct } from "@/lib/inventory-service";
 import { useToast } from "@/components/ui/use-toast";
 
 // Helper to download template
-const downloadTemplate = () => {
-    const ws = XLSX.utils.json_to_sheet([
-        {
-            sku: "GAS-410",
-            name: "Gas Refrigerante R410A",
-            category: "Materiales",
-            unit: "LIBRAS",
-            minStock: 5,
-            averageCost: 450
-        }
-    ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Plantilla");
-    XLSX.writeFile(wb, "plantilla_carga_productos.xlsx");
+const downloadTemplate = async () => {
+    await exportToExcel(
+        [
+            {
+                sku: "GAS-410",
+                name: "Gas Refrigerante R410A",
+                category: "Materiales",
+                unit: "LIBRAS",
+                minStock: 5,
+                averageCost: 450
+            }
+        ],
+        "plantilla_carga_productos",
+        "Plantilla"
+    );
 };
 
 export function ExcelImporter({ onImportSuccess }: { onImportSuccess: () => void }) {
@@ -36,25 +37,17 @@ export function ExcelImporter({ onImportSuccess }: { onImportSuccess: () => void
     const [loading, setLoading] = useState(false);
     const { toast } = useToast();
 
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        const reader = new FileReader();
-        reader.onload = (evt) => {
-            try {
-                const bstr = evt.target?.result;
-                const wb = XLSX.read(bstr, { type: 'binary' });
-                const wsname = wb.SheetNames[0];
-                const ws = wb.Sheets[wsname];
-                const data = XLSX.utils.sheet_to_json(ws);
-                setPreviewData(data);
-            } catch (error) {
-                console.error(error);
-                toast({ title: "Error al leer archivo", variant: "destructive" });
-            }
-        };
-        reader.readAsBinaryString(file);
+        try {
+            const data = await readExcelFile(file);
+            setPreviewData(data);
+        } catch (error) {
+            console.error(error);
+            toast({ title: "Error al leer archivo (.xlsx)", variant: "destructive" });
+        }
     };
 
     const handleImport = async () => {
@@ -129,7 +122,7 @@ export function ExcelImporter({ onImportSuccess }: { onImportSuccess: () => void
                     <div className="flex flex-col gap-4 border-2 border-dashed rounded-lg p-8 items-center justify-center bg-slate-50">
                         <input
                             type="file"
-                            accept=".xlsx, .xls"
+                            accept=".xlsx"
                             className="hidden"
                             ref={fileInputRef}
                             onChange={handleFileChange}

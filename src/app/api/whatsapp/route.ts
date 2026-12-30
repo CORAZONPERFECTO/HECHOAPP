@@ -1,16 +1,23 @@
 import { NextResponse } from "next/server";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
-import { db } from "@/lib/firebase"; 
+import * as admin from "firebase-admin";
+import { getAdminApp, requireAuth, STAFF_ROLES } from "@/lib/server-auth";
+
+export const runtime = "nodejs";
+
+const WHATSAPP_GRAPH_VERSION = "v22.0";
 
 export async function POST(req: Request) {
     try {
+        const authz = await requireAuth(req, STAFF_ROLES);
+        if (!authz.ok) return authz.response;
+
         const payload = await req.json();
-        
+
         if (!payload || !payload.toPhone || !payload.clientName || !payload.ticketNumber || !payload.status || !payload.technicianName) {
             return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
         }
 
-        const cleanPhone = payload.toPhone.replace(/[^\d]/g, "");
+        const cleanPhone = String(payload.toPhone).replace(/[^\d]/g, "");
         if (!cleanPhone) {
             return NextResponse.json({ error: "Invalid phone number" }, { status: 400 });
         }
@@ -22,13 +29,15 @@ export async function POST(req: Request) {
             messageText = `Estimado(a) ${payload.clientName}, su técnico ${payload.technicianName} ha llegado a su ubicación para iniciar el servicio del reporte #${payload.ticketNumber}.`;
         } else if (payload.status === "COMPLETED") {
             messageText = `Estimado(a) ${payload.clientName}, el servicio del reporte #${payload.ticketNumber} ha sido completado por el técnico ${payload.technicianName}. ¡Gracias por confiar en HECHO SRL!`;
+        } else {
+            return NextResponse.json({ error: "Invalid notification status" }, { status: 400 });
         }
 
         if (payload.details) {
             messageText += `\n\nDetalles adicionales: ${payload.details}`;
         }
 
-        // Use NON-public environment variables
+        // Prefer non-public environment variables; keep legacy fallback until Vercel env vars are rotated.
         const accessToken = process.env.WHATSAPP_ACCESS_TOKEN || process.env.NEXT_PUBLIC_WHATSAPP_ACCESS_TOKEN;
         const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.NEXT_PUBLIC_WHATSAPP_PHONE_NUMBER_ID;
 
@@ -36,7 +45,7 @@ export async function POST(req: Request) {
         if (accessToken && phoneNumberId) {
             try {
                 const response = await fetch(
-                    `https://graph.facebook.com/v19.0/${phoneNumberId}/messages`,
+                    `https://graph.facebook.com/${WHATSAPP_GRAPH_VERSION}/${phoneNumberId}/messages`,
                     {
                         method: "POST",
                         headers: {
@@ -62,17 +71,19 @@ export async function POST(req: Request) {
             }
         }
 
-        // Audit Logging in Firestore
+        // Audit Logging in Firestore via Admin SDK
         try {
-            await addDoc(collection(db, "whatsapp_logs"), {
+            const db = admin.firestore(getAdminApp());
+            await db.collection("whatsapp_logs").add({
                 toPhone: cleanPhone,
                 clientName: payload.clientName,
                 ticketNumber: payload.ticketNumber,
                 message: messageText,
                 status: payload.status,
                 technicianName: payload.technicianName,
+                sentByUid: authz.ctx.uid,
                 deliveryStatus: apiSent ? "SENT" : "SIMULATED",
-                createdAt: serverTimestamp(),
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
             });
         } catch (dbErr) {
             console.error("Error writing to whatsapp_logs:", dbErr);

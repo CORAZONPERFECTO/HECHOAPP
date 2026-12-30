@@ -1,271 +1,926 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Función básica para verificar autenticación
-    function isAuth() {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}
+    //   - nombre / displayName: string (optional, <= 150 chars)
+    //   - email: string (immutable by self)
+    //   - rol: string (required, immutable by self) - ADMIN | GERENTE | GERENTE_TICKETS | SUPERVISOR | TECNICO | CONTRATISTA | CLIENTE | PROPERTY_MANAGER
+    //   - role: string (optional legacy fallback, immutable by self)
+    //   - activo: bool (optional, defaults true; false revokes access immediately; immutable by self)
+    //   - clientId: string (optional, immutable by self)
+    //   - assignedLocations: list<string> (optional, immutable by self)
+    //   - allowedDeviceIds: list<string> (optional, max 2, append-only by self)
+    //   - allowVideoUpload: bool (optional, immutable by self)
+    //   - vehicle: map (optional; costPerKm immutable by self)
+    //   - lastLocation: map (optional; lat/lng/timestamp/accuracy)
+    //   - createdAt: timestamp (immutable)
+    //
+    // Collection: personnel/{personnelId}
+    //   - userId: string (optional link to users/{uid}; immutable by non-manager)
+    //   - fullName: string (required, <= 150 chars)
+    //   - cedula: string (optional, <= 50 chars)
+    //   - documents: list (optional, <= 30 items)
+    //   - createdAt: timestamp (immutable)
+    //
+    // Collection: tickets/{ticketId}
+    //   - technicianId / tecnicoAsignadoId: string (immutable by non-manager)
+    //   - clientId / locationId / villaId / ticketNumber / createdAt: immutable by non-manager
+    //   - revenue / billingStatus / linkedInvoiceId / linkedQuoteId / laborRate / laborHours / surveyBudget / priority / slaDeadline: manager-only
+    //   - status / checklist / materialsChecklist / photos / videos / visits / diagnosis / solution / recommendations / surveyAreas / dismantledParts / startMileage / endMileage / assignedMileageKm / vehicleMileageCost / materialsCost / otherCosts / totalCost / profitMargin / reportStatus: updatable by assigned staff
+    //
+    // Collection: ticketEvents/{eventId}
+    //   - ticketId: string (required, <= 128 chars)
+    //   - userId: string (required; auth.uid or 'system' for automated technician alerts)
+    //   - userName: string (optional, <= 150 chars)
+    //   - type: string (required, <= 60 chars)
+    //   - description: string (required, <= 5000 chars)
+    //   - mediaUrl: string (optional, <= 500000 chars for legacy data URLs or Storage URLs)
+    //
+    // Collection: auditLogs/{logId} & financial_audit_logs/{logId}
+    //   - Append-only audit logs. Managers read; staff/managers create depending on collection; never updated or deleted.
+    //
+    // Collection: purchases/{purchaseId}
+    //   - createdByUserId (or legacy userId): string (immutable; must match auth.uid for non-manager create)
+    //   - providerName: string (required on create, <= 200 chars)
+    //   - total / subtotal / tax: number (>= 0)
+    //   - items: list (<= 200 items)
+    //   - verifiedFor606 / alegraSynced: bool (manager/server-only)
+    //
+    // Collection: interventions/{interventionId} (+ subcollection comments/{commentId})
+    //   - technicianId: string (immutable by non-manager; must match auth.uid for non-manager create)
+    //   - equipmentId / assetId / ticketId / locationId / villaId / clientId: string (optional)
+    //   - diagnosis / workDone / summary / technicalReport / recommendations: bounded strings
+    //   - photos: list (<= 50 items)
+    //
+    // Collection: vehicleMileageLogs/{logId}
+    //   - userId: string (required; must match auth.uid for non-manager create)
+    //   - mileage / startMileage / endMileage: number (>= 0)
+    //
+    // Collection: projects/{projectId} & projectZones/{zoneId}
+    //   - assignedTechnicianIds: list<string>
+    //
+    // Collection: inventory_products, inventory_locations, inventory_stock, inventory_alerts, inventory_movements, pending_products, vehicle_stock
+    //   - Internal staff inventory/fleet collections (never accessible to clients/property managers).
+    //
+    // Collection: locations/{locationId}, equipment/{equipmentId}, ticketReports/{reportId}
+    //   - Operational location/asset/report data with role-based scoping.
+    //
+    // Collection: Financial/Admin ERP modules (clients, quotes, invoices, payments, expenses, receipts, etc.)
+    //   - Strictly manager-only.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Core Auth, Role & Active-User Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
       return request.auth != null;
     }
-    
-    // Obtener rol del usuario (hace 1 read en servidor)
+
+    function isAuth() {
+      return isAuthenticated();
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Bootstrap super-admin account (matches server-auth.ts)
+    function isSuperAdmin() {
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'lcaa27@gmail.com';
+    }
+
+    function userDocExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return userDocExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : null;
+    }
+
+    // Deactivated users (activo == false) immediately lose operational access
+    function isUserActive() {
+      let data = getUserData();
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (data != null && data.get('activo', true) != false)
+      );
+    }
+
+    // Returns effective role (rol preferred, legacy role fallback), or null if user is deactivated
     function getUserRole() {
-      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      return userDoc == null ? null : (userDoc.data.rol != null ? userDoc.data.rol : userDoc.data.role);
+      let data = getUserData();
+      return (data == null || data.get('activo', true) == false)
+        ? null
+        : (data.get('rol', null) != null ? data.rol : data.get('role', null));
     }
 
-    // Obtener las ubicaciones asignadas al gestor
+    // Assigned locations for PROPERTY_MANAGER (empty if deactivated)
     function getAssignedLocations() {
-      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      return userDoc != null && userDoc.data.assignedLocations != null ? userDoc.data.assignedLocations : [];
+      let data = getUserData();
+      return (data != null && data.get('activo', true) != false)
+        ? data.get('assignedLocations', [])
+        : [];
     }
 
-    // Obtener el ID de cliente (tenant) asociado al usuario
+    // Client tenant ID for CLIENTE (null if deactivated)
     function getUserClientId() {
-      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      return userDoc == null ? null : userDoc.data.clientId;
+      let data = getUserData();
+      return (data != null && data.get('activo', true) != false)
+        ? data.get('clientId', null)
+        : null;
     }
 
-    // Comprobar si es un rol gerencial o admin
+    // Managerial / Admin roles (requires activo != false)
     function isManager() {
       let role = getUserRole();
-      return isAuth() && (
-        (request.auth.token.email != null && request.auth.token.email == 'lcaa27@gmail.com') ||
-        role == 'ADMIN' || 
-        role == 'GERENTE' || 
-        role == 'GERENTE_TICKETS' || 
-        role == 'SUPERVISOR'
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        role in ['ADMIN', 'GERENTE', 'GERENTE_TICKETS', 'SUPERVISOR']
       );
     }
 
-    // Comprobar si es personal interno (incluyendo técnicos)
+    // Internal staff including field technicians & contractors (requires activo != false)
     function isStaff() {
       let role = getUserRole();
-      return isAuth() && (
-        (request.auth.token.email != null && request.auth.token.email == 'lcaa27@gmail.com') ||
-        role == 'ADMIN' || 
-        role == 'GERENTE' || 
-        role == 'GERENTE_TICKETS' || 
-        role == 'SUPERVISOR' ||
-        role == 'TECNICO' ||
-        role == 'CONTRATISTA'
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        role in ['ADMIN', 'GERENTE', 'GERENTE_TICKETS', 'SUPERVISOR', 'TECNICO', 'CONTRATISTA']
       );
     }
 
-    // 1) REGLAS DE SEGURIDAD ESTRICTA: Colección de Usuarios
-    // Impide que un TECNICO (o cualquier rol no admin) lea o modifique perfiles de otros
-    match /users/{userId} {
-      allow read: if isAuth() && (request.auth.uid == userId || isManager());
-      allow create: if isAuth() && isManager();
-      allow delete: if isAuth() && isManager();
-      allow update: if isAuth() && (
-        isManager() || 
-        (
-          request.auth.uid == userId && 
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'clientId', 'assignedLocations', 'activo', 'allowVideoUpload']) &&
-          (
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['allowedDeviceIds']) ||
-            (
-              request.resource.data.allowedDeviceIds.size() <= 2 &&
-              request.resource.data.allowedDeviceIds.hasAll(resource.data.get('allowedDeviceIds', []))
-            )
-          )
-        )
+    // ===============================================================
+    // Generic Validation Helpers
+    // ===============================================================
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNonNegativeNumber(data, field, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        ((data[field] is int || data[field] is float) && data[field] >= 0 && data[field] <= maxVal);
+    }
+
+    function isOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is bool;
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // ===============================================================
+    // Ticket & Parent-Document Lookup Helpers (Valid `let` Inside Functions)
+    // ===============================================================
+
+    function isAssignedToTicketData(data) {
+      return data != null && (
+        data.get('technicianId', '') == request.auth.uid ||
+        data.get('tecnicoAsignadoId', '') == request.auth.uid
       );
-      
-      // Permitir acceso a subcolecciones (ej. notificaciones) solo al dueño o admin
+    }
+
+    function canReadParentTicket(ticketId) {
+      let ticketPath = /databases/$(database)/documents/tickets/$(ticketId);
+      let parentTicket = exists(ticketPath) ? get(ticketPath) : null;
+      return parentTicket != null && (
+        (isStaff() && isAssignedToTicketData(parentTicket.data)) ||
+        (isUserActive() && (
+          (parentTicket.data.get('clientId', null) != null && parentTicket.data.get('clientId', null) == getUserClientId()) ||
+          (parentTicket.data.get('locationId', '') in getAssignedLocations()) ||
+          (parentTicket.data.get('villaId', '') in getAssignedLocations())
+        ))
+      );
+    }
+
+    function isAssignedTechnicianOfTicket(ticketId) {
+      let ticketPath = /databases/$(database)/documents/tickets/$(ticketId);
+      let parentTicket = exists(ticketPath) ? get(ticketPath) : null;
+      return isStaff() && parentTicket != null && isAssignedToTicketData(parentTicket.data);
+    }
+
+    function canReadIntervention(interventionId) {
+      let intPath = /databases/$(database)/documents/interventions/$(interventionId);
+      let intDoc = exists(intPath) ? get(intPath) : null;
+      return intDoc != null && (
+        intDoc.data.get('locationId', '') in getAssignedLocations() ||
+        intDoc.data.get('villaId', '') in getAssignedLocations() ||
+        (intDoc.data.get('clientId', null) != null && intDoc.data.get('clientId', null) == getUserClientId())
+      );
+    }
+
+    function isAssignedTechnicianOfProject(projectId) {
+      let projPath = /databases/$(database)/documents/projects/$(projectId);
+      let projDoc = exists(projPath) ? get(projPath) : null;
+      return isStaff() &&
+        projDoc != null &&
+        projDoc.data.get('assignedTechnicianIds', []) is list &&
+        projDoc.data.get('assignedTechnicianIds', []).hasAny([request.auth.uid]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in Both `create` and `update`)
+    // ===============================================================
+
+    function isValidUserData(data) {
+      return isOptionalString(data, 'nombre', 150) &&
+        isOptionalString(data, 'displayName', 150) &&
+        isOptionalString(data, 'email', 254) &&
+        isOptionalString(data, 'telefono', 40) &&
+        isOptionalString(data, 'photoURL', 2048) &&
+        isOptionalString(data, 'fcmToken', 512) &&
+        isOptionalString(data, 'rol', 40) &&
+        isOptionalString(data, 'role', 40) &&
+        isOptionalString(data, 'clientId', 128) &&
+        isOptionalBool(data, 'activo') &&
+        isOptionalBool(data, 'allowVideoUpload') &&
+        isOptionalList(data, 'assignedLocations', 200) &&
+        isOptionalList(data, 'allowedDeviceIds', 10) &&
+        isOptionalList(data, 'fcmTokens', 20) &&
+        (!('vehicle' in data) || data.vehicle == null || data.vehicle is map) &&
+        (!('lastLocation' in data) || data.lastLocation == null || data.lastLocation is map);
+    }
+
+    function isValidUserSelfUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let existingDevices = resource.data.get('allowedDeviceIds', []);
+      let oldVehicle = resource.data.get('vehicle', {});
+      let newVehicle = request.resource.data.get('vehicle', {});
+      return isUserActive() &&
+        isValidUserData(request.resource.data) &&
+        uidNotModified() &&
+        // Explicit denylist for privilege, tenant, status, and legacy role fields
+        !affected.hasAny([
+          'rol', 'role', 'clientId', 'assignedLocations',
+          'activo', 'allowVideoUpload', 'permissions', 'isAdmin',
+          'uid', 'email', 'createdAt'
+        ]) &&
+        // Explicit allowlist of self-updatable profile/telemetry fields
+        affected.hasOnly([
+          'allowedDeviceIds', 'lastLocation', 'vehicle', 'updatedAt',
+          'nombre', 'displayName', 'telefono', 'photoURL', 'fcmToken', 'fcmTokens'
+        ]) &&
+        // Device binding: max 2 devices, append-only (cannot remove existing bound devices)
+        (
+          !affected.hasAny(['allowedDeviceIds']) ||
+          (
+            request.resource.data.allowedDeviceIds is list &&
+            request.resource.data.allowedDeviceIds.size() <= 2 &&
+            request.resource.data.allowedDeviceIds.hasAll(existingDevices)
+          )
+        ) &&
+        // Prevent self-modification of vehicle costPerKm reimbursement rate
+        (
+          !affected.hasAny(['vehicle']) ||
+          (
+            newVehicle is map &&
+            newVehicle.get('costPerKm', null) == (oldVehicle is map ? oldVehicle.get('costPerKm', null) : null)
+          )
+        );
+    }
+
+    function isValidPersonnel(data) {
+      return isOptionalString(data, 'userId', 128) &&
+        isOptionalString(data, 'fullName', 150) &&
+        isOptionalString(data, 'cedula', 50) &&
+        isOptionalString(data, 'cedulaText', 200) &&
+        isOptionalString(data, 'licenseNumber', 60) &&
+        isOptionalString(data, 'licenseExpiry', 40) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'secondaryPhone', 40) &&
+        isOptionalString(data, 'email', 254) &&
+        isOptionalString(data, 'notes', 5000) &&
+        isOptionalString(data, 'type', 40) &&
+        isOptionalBool(data, 'active') &&
+        isOptionalList(data, 'documents', 30);
+    }
+
+    function isValidTicket(data) {
+      return isOptionalString(data, 'status', 40) &&
+        isOptionalString(data, 'ticketNumber', 60) &&
+        isOptionalString(data, 'clientId', 128) &&
+        isOptionalString(data, 'clientName', 200) &&
+        isOptionalString(data, 'locationId', 128) &&
+        isOptionalString(data, 'villaId', 128) &&
+        isOptionalString(data, 'locationName', 200) &&
+        isOptionalString(data, 'technicianId', 128) &&
+        isOptionalString(data, 'tecnicoAsignadoId', 128) &&
+        isOptionalString(data, 'technicianName', 150) &&
+        isOptionalString(data, 'diagnosis', 10000) &&
+        isOptionalString(data, 'solution', 10000) &&
+        isOptionalString(data, 'recommendations', 10000) &&
+        isOptionalString(data, 'clientSignatureName', 150) &&
+        isOptionalString(data, 'interventionId', 128) &&
+        isOptionalString(data, 'reportStatus', 40) &&
+        isOptionalString(data, 'vehiclePlate', 40) &&
+        isOptionalNonNegativeNumber(data, 'startMileage', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'endMileage', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'assignedMileageKm', 100000) &&
+        isOptionalNonNegativeNumber(data, 'vehicleMileageCost', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'materialsCost', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'otherCosts', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'totalCost', 100000000) &&
+        isOptionalList(data, 'photos', 200) &&
+        isOptionalList(data, 'videos', 50) &&
+        isOptionalList(data, 'checklist', 200) &&
+        isOptionalList(data, 'materialsChecklist', 200) &&
+        isOptionalList(data, 'visits', 100) &&
+        isOptionalList(data, 'surveyAreas', 100) &&
+        isOptionalList(data, 'dismantledParts', 100) &&
+        isOptionalList(data, 'timeline', 500);
+    }
+
+    // Fields technicians are strictly forbidden from changing on tickets
+    // (prevents ticket hijacking/reassignment and billing/revenue tampering)
+    function isTechnicianTicketUpdateSafe() {
+      let protectedFields = [
+        'technicianId', 'tecnicoAsignadoId', 'technicianName',
+        'clientId', 'clientName', 'locationId', 'villaId',
+        'ticketNumber', 'createdAt', 'createdBy', 'createdByUserId',
+        'revenue', 'billingStatus', 'linkedInvoiceId', 'linkedQuoteId',
+        'invoiceId', 'quoteId', 'laborRate', 'laborHours',
+        'quotedAmount', 'estimatedPrice', 'price', 'totalBilled',
+        'surveyBudget', 'priority', 'slaDeadline'
+      ];
+      return areImmutableFieldsUnchanged(protectedFields);
+    }
+
+    function isValidTicketEvent(data) {
+      return data.keys().hasAll(['ticketId', 'type', 'description']) &&
+        data.ticketId is string && data.ticketId.size() > 0 && data.ticketId.size() <= 128 &&
+        data.type is string && data.type.size() > 0 && data.type.size() <= 60 &&
+        data.description is string && data.description.size() > 0 && data.description.size() <= 5000 &&
+        isOptionalString(data, 'userId', 128) &&
+        isOptionalString(data, 'userName', 150) &&
+        isOptionalString(data, 'mediaUrl', 500000);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().size() <= 30 &&
+        isOptionalString(data, 'userId', 128) &&
+        isOptionalString(data, 'userName', 150) &&
+        isOptionalString(data, 'action', 100) &&
+        isOptionalString(data, 'entityType', 100) &&
+        isOptionalString(data, 'entityId', 128) &&
+        isOptionalString(data, 'details', 5000) &&
+        isOptionalString(data, 'description', 5000);
+    }
+
+    function isValidPurchase(data) {
+      return isOptionalString(data, 'providerName', 200) &&
+        isOptionalString(data, 'rnc', 40) &&
+        isOptionalString(data, 'ncf', 50) &&
+        isOptionalString(data, 'eNcf', 50) &&
+        isOptionalString(data, 'buyerRnc', 40) &&
+        isOptionalString(data, 'buyerName', 200) &&
+        isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'ticketNumber', 60) &&
+        isOptionalString(data, 'expenseType', 40) &&
+        isOptionalString(data, 'costCategory', 60) &&
+        isOptionalString(data, 'costSubcategory', 120) &&
+        isOptionalString(data, 'documentKind', 60) &&
+        isOptionalString(data, 'currency', 10) &&
+        isOptionalString(data, 'paymentMethod', 30) &&
+        isOptionalString(data, 'status', 40) &&
+        isOptionalString(data, 'notes', 3000) &&
+        isOptionalString(data, 'createdByUserId', 128) &&
+        isOptionalString(data, 'userId', 128) &&
+        isOptionalNonNegativeNumber(data, 'subtotal', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'discount', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'tax', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'propinaLegal', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'isc', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'otherTaxes', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'total', 100000000) &&
+        isOptionalList(data, 'items', 200) &&
+        isOptionalList(data, 'evidenceUrls', 20) &&
+        isOptionalBool(data, 'verifiedFor606') &&
+        isOptionalBool(data, 'qrVerified') &&
+        isOptionalBool(data, 'alegraSynced');
+    }
+
+    function isOwnPurchase(data) {
+      return data != null && (
+        data.get('createdByUserId', '') == request.auth.uid ||
+        data.get('userId', '') == request.auth.uid
+      );
+    }
+
+    function isValidIntervention(data) {
+      return isOptionalString(data, 'equipmentId', 128) &&
+        isOptionalString(data, 'assetId', 128) &&
+        isOptionalString(data, 'equipmentCode', 80) &&
+        isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'clientId', 128) &&
+        isOptionalString(data, 'locationId', 128) &&
+        isOptionalString(data, 'villaId', 128) &&
+        isOptionalString(data, 'locationName', 200) &&
+        isOptionalString(data, 'areaName', 200) &&
+        isOptionalString(data, 'technicianId', 128) &&
+        isOptionalString(data, 'technicianName', 150) &&
+        isOptionalString(data, 'serviceType', 60) &&
+        isOptionalString(data, 'type', 60) &&
+        isOptionalString(data, 'status', 40) &&
+        isOptionalString(data, 'diagnosis', 5000) &&
+        isOptionalString(data, 'workDone', 5000) &&
+        isOptionalString(data, 'summary', 5000) &&
+        isOptionalString(data, 'technicalReport', 10000) &&
+        isOptionalString(data, 'recommendations', 5000) &&
+        isOptionalList(data, 'photos', 50) &&
+        isOptionalList(data, 'partsReplaced', 100);
+    }
+
+    function isValidInterventionComment(data) {
+      return data.keys().hasAll(['text', 'authorId']) &&
+        data.authorId is string && data.authorId == request.auth.uid &&
+        data.text is string && data.text.size() > 0 && data.text.size() <= 2000 &&
+        isOptionalString(data, 'authorName', 150) &&
+        isOptionalString(data, 'authorRole', 40);
+    }
+
+    function isValidMileageLog(data) {
+      return data.keys().hasAll(['userId', 'type']) &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.type is string && data.type.size() > 0 && data.type.size() <= 50 &&
+        isOptionalString(data, 'userName', 150) &&
+        isOptionalString(data, 'vehiclePlate', 40) &&
+        isOptionalString(data, 'vehicleBrand', 80) &&
+        isOptionalString(data, 'vehicleModel', 80) &&
+        isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'ticketNumber', 60) &&
+        isOptionalString(data, 'date', 30) &&
+        isOptionalNonNegativeNumber(data, 'mileage', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'startMileage', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'endMileage', 10000000) &&
+        isOptionalNonNegativeNumber(data, 'totalDailyKm', 100000);
+    }
+
+    function isValidInventoryMovement(data) {
+      return isOptionalString(data, 'productId', 128) &&
+        isOptionalString(data, 'type', 40) &&
+        isOptionalString(data, 'originLocationId', 128) &&
+        isOptionalString(data, 'destinationLocationId', 128) &&
+        isOptionalString(data, 'reason', 500) &&
+        isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'createdByUserId', 128) &&
+        isOptionalNonNegativeNumber(data, 'quantity', 1000000) &&
+        isOptionalNonNegativeNumber(data, 'unitCost', 100000000);
+    }
+
+    function isValidInventoryStock(data) {
+      return isOptionalString(data, 'productId', 128) &&
+        isOptionalString(data, 'locationId', 128) &&
+        isOptionalNonNegativeNumber(data, 'quantity', 10000000);
+    }
+
+    function isValidInventoryAlert(data) {
+      return isOptionalString(data, 'productId', 128) &&
+        isOptionalString(data, 'locationId', 128) &&
+        isOptionalString(data, 'status', 40) &&
+        isOptionalString(data, 'message', 1000);
+    }
+
+    function isValidPendingProduct(data) {
+      return data.keys().hasAll(['detectedName', 'status', 'createdByUserId']) &&
+        data.detectedName is string && data.detectedName.size() > 0 && data.detectedName.size() <= 200 &&
+        data.status == 'PENDING' &&
+        data.createdByUserId is string && data.createdByUserId.size() <= 128 &&
+        isOptionalString(data, 'providerName', 200) &&
+        isOptionalString(data, 'suggestedUnit', 40) &&
+        isOptionalString(data, 'targetLocationId', 128) &&
+        isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'purchaseId', 128) &&
+        isOptionalNonNegativeNumber(data, 'detectedPrice', 100000000) &&
+        isOptionalNonNegativeNumber(data, 'quantity', 1000000);
+    }
+
+    function isValidLocationPhotoUpdate(data) {
+      return (!('facadePhotoUrl' in data) || isValidUrl(data.facadePhotoUrl)) &&
+        (!('frontPhotoUrl' in data) || isValidUrl(data.frontPhotoUrl));
+    }
+
+    function isValidProjectZone(data) {
+      return isOptionalString(data, 'projectId', 128) &&
+        isOptionalString(data, 'name', 200) &&
+        isOptionalString(data, 'notes', 5000) &&
+        isOptionalNonNegativeNumber(data, 'completedTalleres', 100000) &&
+        isOptionalNonNegativeNumber(data, 'totalTalleres', 100000) &&
+        isOptionalNonNegativeNumber(data, 'progressPercentage', 100) &&
+        isOptionalList(data, 'areas', 200);
+    }
+
+    function isValidTicketReport(data) {
+      return isOptionalString(data, 'ticketId', 128) &&
+        isOptionalString(data, 'status', 40) &&
+        isOptionalString(data, 'title', 300) &&
+        isOptionalList(data, 'sections', 200);
+    }
+
+    // ===============================================================
+    // 1) USUARIOS (PII + RBAC — Protección estricta contra escalación)
+    // ===============================================================
+    match /users/{userId} {
+      // El usuario solo lee su propio perfil (para UI/RoleGuard); gerentes leen todos
+      allow read: if isOwner(userId) || isManager();
+      allow create: if isManager() && isValidUserData(request.resource.data);
+      allow delete: if isManager();
+      allow update: if (isManager() && isValidUserData(request.resource.data)) ||
+        (isOwner(userId) && isValidUserSelfUpdate());
+
+      // Subcolecciones del usuario (ej. notifications)
       match /{document=**} {
-        allow read: if isAuth() && (request.auth.uid == userId || isManager());
-        allow write: if isAuth() && (request.auth.uid == userId || isManager());
+        allow read: if isManager() || (isOwner(userId) && isUserActive());
+        allow write: if isManager() || (isOwner(userId) && isUserActive());
       }
     }
 
-    // 2) REGLAS DE SEGURIDAD ESTRICTA: Colección de Recursos/Personal
-    // Impide que un TECNICO vea los documentos sensibles de otros empleados
+    // ===============================================================
+    // 2) PERSONAL / RECURSOS HUMANOS (PII: cédula, licencias, documentos)
+    // ===============================================================
     match /personnel/{personnelId} {
-      allow read: if isAuth() && (isManager() || (resource != null && resource.data.userId == request.auth.uid));
-      allow write: if isAuth() && (isManager() || (
-        (request.method == 'create' && request.resource.data.userId == request.auth.uid) || 
-        (request.method != 'create' && resource != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid)
-      ));
+      allow read: if isManager() ||
+        (isStaff() && resource.data.userId == request.auth.uid);
+      allow create: if isValidPersonnel(request.resource.data) && (
+        isManager() ||
+        (isStaff() && request.resource.data.userId == request.auth.uid)
+      );
+      allow update: if isValidPersonnel(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          resource.data.userId == request.auth.uid &&
+          request.resource.data.userId == request.auth.uid &&
+          areImmutableFieldsUnchanged(['userId', 'createdAt'])
+        )
+      );
+      allow delete: if isManager();
     }
-    
-    // 3) CATÁLOGO DE PRODUCTOS E INVENTARIO
-    // Solo gerentes/admin pueden crear o modificar productos y ubicaciones (almacenes/camionetas)
+
+    // ===============================================================
+    // 3) INVENTARIO Y STOCK DE VEHÍCULOS (Solo personal interno activo)
+    // ===============================================================
     match /inventory_products/{productId} {
-      allow read: if isAuth();
+      allow read: if isStaff();
       allow write: if isManager();
     }
-    
+
     match /inventory_locations/{locationId} {
-      allow read: if isAuth();
+      allow read: if isStaff();
       allow write: if isManager();
     }
-    
-    // El stock y alertas son modificados por los técnicos al consumir materiales en transacciones
+
     match /inventory_stock/{stockId} {
-      allow read: if isAuth();
-      allow write: if isStaff();
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidInventoryStock(request.resource.data);
+      allow delete: if isManager();
     }
-    
+
     match /inventory_alerts/{alertId} {
-      allow read: if isAuth();
-      allow write: if isStaff();
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidInventoryAlert(request.resource.data);
+      allow delete: if isManager();
     }
-    
-    // Los movimientos pueden ser creados por técnicos, pero nunca modificados ni eliminados por ellos
+
     match /inventory_movements/{movementId} {
-      allow read: if isAuth();
-      allow create: if isStaff();
+      allow read: if isStaff();
+      allow create: if isStaff() && isValidInventoryMovement(request.resource.data) && (
+        isManager() ||
+        !('createdByUserId' in request.resource.data) ||
+        request.resource.data.createdByUserId == request.auth.uid
+      );
       allow update, delete: if isManager();
     }
-    
-    // 4) TICKETS Y SUBCOLECCIONES
-    // Acceso restringido según el rol del usuario (Administración, Técnico Asignado, Cliente Propietario o Gestor de Villa)
-    match /tickets/{ticketId} {
-      allow read: if isAuth() && (
-        isManager() || 
-        (resource != null && (
-          resource.data.technicianId == request.auth.uid || 
-          resource.data.tecnicoAsignadoId == request.auth.uid ||
-          (resource.data.clientId != null && resource.data.clientId == getUserClientId()) ||
-          (resource.data.locationId != null && resource.data.locationId in getAssignedLocations()) ||
-          (resource.data.villaId != null && resource.data.villaId in getAssignedLocations())
-        ))
-      );
-      allow create: if isManager();
-      allow update: if isManager() || (isAuth() && (
-        resource.data.technicianId == request.auth.uid || 
-        resource.data.tecnicoAsignadoId == request.auth.uid
-      ));
+
+    match /pending_products/{productId} {
+      allow read: if isStaff();
+      allow create: if isStaff() &&
+        isValidPendingProduct(request.resource.data) &&
+        (isManager() || request.resource.data.createdByUserId == request.auth.uid);
+      allow update, delete: if isManager();
+    }
+
+    match /vehicle_stock/{stockId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff();
       allow delete: if isManager();
-      
+    }
+
+    // ===============================================================
+    // 4) TICKETS Y SUBCOLECCIONES
+    // ===============================================================
+    match /tickets/{ticketId} {
+      allow read: if isManager() ||
+        (isStaff() && resource.data.technicianId == request.auth.uid) ||
+        (isStaff() && resource.data.tecnicoAsignadoId == request.auth.uid) ||
+        (isUserActive() && resource.data.clientId != null && resource.data.clientId == getUserClientId()) ||
+        (isUserActive() && resource.data.locationId in getAssignedLocations()) ||
+        (isUserActive() && resource.data.villaId in getAssignedLocations());
+
+      allow create: if isManager() && isValidTicket(request.resource.data);
+
+      allow update: if isValidTicket(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          isAssignedToTicketData(resource.data) &&
+          isTechnicianTicketUpdateSafe()
+        )
+      );
+
+      allow delete: if isManager();
+
+      // Subcolecciones del ticket (sin `let` dentro de `allow`)
       match /{document=**} {
-        allow read: if isAuth() && (
-          isManager() || 
-          (
-            let parentTicketDoc = get(/databases/$(database)/documents/tickets/$(ticketId));
-            parentTicketDoc != null && (
-              parentTicketDoc.data.technicianId == request.auth.uid || 
-              parentTicketDoc.data.tecnicoAsignadoId == request.auth.uid ||
-              (parentTicketDoc.data.clientId != null && parentTicketDoc.data.clientId == getUserClientId()) ||
-              (parentTicketDoc.data.locationId != null && parentTicketDoc.data.locationId in getAssignedLocations()) ||
-              (parentTicketDoc.data.villaId != null && parentTicketDoc.data.villaId in getAssignedLocations())
-            )
-          )
-        );
-        allow create, update: if isManager() || (isAuth() && (
-          get(/databases/$(database)/documents/tickets/$(ticketId)).data.technicianId == request.auth.uid || 
-          get(/databases/$(database)/documents/tickets/$(ticketId)).data.tecnicoAsignadoId == request.auth.uid
-        ));
+        allow read: if isManager() || canReadParentTicket(ticketId);
+        allow create, update: if isManager() || isAssignedTechnicianOfTicket(ticketId);
         allow delete: if isManager();
       }
     }
-    
-    // Eventos e Historial de Tickets (Timeline/Auditoría)
+
+    // Informes técnicos generados por ticket
+    match /ticketReports/{reportId} {
+      allow read: if isManager() ||
+        isAssignedTechnicianOfTicket(reportId) ||
+        canReadParentTicket(reportId);
+      allow create, update: if isValidTicketReport(request.resource.data) && (
+        isManager() || isAssignedTechnicianOfTicket(reportId)
+      );
+      allow delete: if isManager();
+    }
+
+    // ===============================================================
+    // 5) EVENTOS DE TICKETS Y LOGS DE AUDITORÍA
+    // ===============================================================
     match /ticketEvents/{eventId} {
-      allow read: if isAuth();
-      allow create: if isAuth();
+      allow read: if isManager() ||
+        (isStaff() && isAssignedTechnicianOfTicket(resource.data.ticketId));
+      allow create: if isValidTicketEvent(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          isAssignedTechnicianOfTicket(request.resource.data.ticketId) &&
+          request.resource.data.get('userId', request.auth.uid) in [request.auth.uid, 'system']
+        )
+      );
       allow update, delete: if isManager();
     }
 
     match /auditLogs/{logId} {
-      allow read: if isAuth();
-      allow create: if isAuth();
-      allow update, delete: if isManager();
+      allow read: if isManager();
+      allow create: if isStaff() &&
+        isValidAuditLog(request.resource.data) &&
+        (isManager() || !('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid);
+      allow update, delete: if false;
     }
-    
-    // 5) COMPRAS EN CALLE
-    // Técnicos registran compras, pero solo gerentes pueden listarlas de forma global o eliminarlas
+
+    match /financial_audit_logs/{logId} {
+      allow read: if isManager();
+      allow create: if isManager() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // ===============================================================
+    // 6) COMPRAS EN CALLE Y KILOMETRAJE DE VEHÍCULOS
+    // ===============================================================
     match /purchases/{purchaseId} {
-      allow read: if isManager() || (isAuth() && resource.data.userId == request.auth.uid);
-      allow create: if isAuth();
-      allow update: if isManager() || (isAuth() && resource.data.userId == request.auth.uid);
+      // Gerentes leen todo; personal interno lee sus propias compras o las de su ticket asignado
+      allow read: if isManager() ||
+        (isStaff() && resource.data.createdByUserId == request.auth.uid) ||
+        (isStaff() && resource.data.userId == request.auth.uid) ||
+        (isStaff() && resource.data.ticketId != null && isAssignedTechnicianOfTicket(resource.data.ticketId));
+
+      allow create: if isValidPurchase(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          isOwnPurchase(request.resource.data) &&
+          request.resource.data.get('verifiedFor606', false) == false &&
+          request.resource.data.get('alegraSynced', false) == false
+        )
+      );
+
+      allow update: if isValidPurchase(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          isOwnPurchase(resource.data) &&
+          isOwnPurchase(request.resource.data) &&
+          resource.data.get('verifiedFor606', false) != true &&
+          request.resource.data.get('verifiedFor606', false) == false &&
+          request.resource.data.get('alegraSynced', false) == resource.data.get('alegraSynced', false) &&
+          areImmutableFieldsUnchanged(['createdAt', 'createdByUserId', 'userId'])
+        )
+      );
+
       allow delete: if isManager();
     }
 
-    // Historial y Control de Kilometraje de Vehículos
     match /vehicleMileageLogs/{logId} {
-      allow read: if isAuth();
-      allow create: if isStaff();
+      allow read: if isManager() ||
+        (isStaff() && resource.data.userId == request.auth.uid);
+      allow create: if isStaff() &&
+        isValidMileageLog(request.resource.data) &&
+        (isManager() || request.resource.data.userId == request.auth.uid);
       allow update, delete: if isManager();
     }
 
-    // 6) PROYECTOS Y ZONAS (Acceso restringido por asignación de técnicos)
+    // ===============================================================
+    // 7) PROYECTOS Y ZONAS DE OBRA
+    // ===============================================================
     match /projects/{projectId} {
-      allow read: if isAuth() && (
-        isManager() || 
-        (resource != null && resource.data.assignedTechnicianIds != null && resource.data.assignedTechnicianIds.hasAny([request.auth.uid]))
+      allow read: if isManager() ||
+        (isStaff() && resource.data.assignedTechnicianIds.hasAny([request.auth.uid]));
+      allow create, delete: if isManager();
+      allow update: if isManager() || (
+        isStaff() &&
+        resource.data.assignedTechnicianIds.hasAny([request.auth.uid]) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'completedTalleres', 'progressPercentage', 'status', 'assignedTechnicianIds', 'updatedAt'
+        ]) &&
+        request.resource.data.assignedTechnicianIds.hasAll(resource.data.assignedTechnicianIds) &&
+        request.resource.data.assignedTechnicianIds.size() == resource.data.assignedTechnicianIds.size()
       );
-      allow write: if isManager();
     }
-    
+
     match /projectZones/{zoneId} {
-      allow read: if isAuth() && (
-        isManager() || 
-        (resource != null && get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.assignedTechnicianIds.hasAny([request.auth.uid]))
+      allow read: if isManager() || isAssignedTechnicianOfProject(resource.data.projectId);
+      allow create: if isManager() && isValidProjectZone(request.resource.data);
+      allow update: if isValidProjectZone(request.resource.data) && (
+        isManager() ||
+        (
+          isAssignedTechnicianOfProject(resource.data.projectId) &&
+          areImmutableFieldsUnchanged(['projectId', 'createdAt'])
+        )
       );
-      allow write: if isAuth() && (
-        isManager() || 
-        (resource != null && get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.assignedTechnicianIds.hasAny([request.auth.uid]))
+      allow delete: if isManager();
+    }
+
+    // ===============================================================
+    // 8) UBICACIONES, EQUIPOS E INTERVENCIONES TÉCNICAS
+    // ===============================================================
+    match /locations/{locationId} {
+      allow read: if isStaff() ||
+        (isUserActive() && locationId in getAssignedLocations());
+      allow create, delete: if isManager();
+      allow update: if isManager() || (
+        isStaff() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'facadePhotoUrl', 'frontPhotoUrl', 'updatedAt'
+        ]) &&
+        isValidLocationPhotoUpdate(request.resource.data)
       );
     }
-    
-    // 7) FALLBACK SEGURO PARA OTRAS COLECCIONES
-    // Reglas para ubicaciones, equipos e intervenciones específicas de gestores
-    match /locations/{locationId} {
-      allow read: if isAuth() && (isManager() || locationId in getAssignedLocations());
+
+    match /locations_v2/{locationId} {
+      allow read: if isStaff() ||
+        (isUserActive() && locationId in getAssignedLocations());
       allow write: if isManager();
     }
 
     match /equipment/{equipmentId} {
-      allow read: if isAuth() && (
-        isManager() || 
-        (resource != null && (resource.data.locationId in getAssignedLocations() || resource.data.villaId in getAssignedLocations()))
-      );
+      allow read: if isStaff() ||
+        (isUserActive() && resource.data.locationId in getAssignedLocations()) ||
+        (isUserActive() && resource.data.villaId in getAssignedLocations());
       allow write: if isManager();
     }
 
     match /interventions/{interventionId} {
-      allow read: if isAuth() && (
-        isManager() || 
-        (resource != null && resource.data.locationId in getAssignedLocations())
+      allow read: if isStaff() ||
+        (isUserActive() && resource.data.locationId in getAssignedLocations()) ||
+        (isUserActive() && resource.data.villaId in getAssignedLocations()) ||
+        (isUserActive() && resource.data.clientId != null && resource.data.clientId == getUserClientId());
+
+      allow create: if isValidIntervention(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          request.resource.data.get('technicianId', '') == request.auth.uid
+        )
       );
-      allow write: if isManager() || isAuth();
+
+      allow update: if isValidIntervention(request.resource.data) && (
+        isManager() ||
+        (
+          isStaff() &&
+          resource.data.get('technicianId', '') == request.auth.uid &&
+          areImmutableFieldsUnchanged(['technicianId', 'createdAt'])
+        )
+      );
+
+      allow delete: if isManager();
+
+      match /comments/{commentId} {
+        allow read: if isStaff() || (isUserActive() && canReadIntervention(interventionId));
+        allow create: if isValidInterventionComment(request.resource.data) && (
+          isStaff() || (isUserActive() && canReadIntervention(interventionId))
+        );
+        allow update, delete: if isManager();
+      }
     }
 
-    // 8) MÓDULOS ADMINISTRATIVOS, FINANCIEROS Y DE VENTAS (Sensibles)
-    match /clients/{clientId} {
-      allow read, write: if isManager();
-    }
-    match /quotes/{quoteId} {
-      allow read, write: if isManager();
-    }
-    match /invoices/{invoiceId} {
-      allow read, write: if isManager();
-    }
-    match /payments/{paymentId} {
-      allow read, write: if isManager();
-    }
-    match /expenses/{expenseId} {
-      allow read, write: if isManager();
-    }
-    match /receipts/{receiptId} {
-      allow read, write: if isManager();
-    }
+    // ===============================================================
+    // 9) CONFIGURACIÓN Y RECURSOS TÉCNICOS DE LECTURA INTERNA
+    // ===============================================================
     match /company_settings/{settingId} {
-      allow read: if isAuth(); // Algunos componentes visuales necesitan leer los settings (logo, nombre)
+      allow read: if isUserActive();
       allow write: if isManager();
     }
 
-    // 9) FALLBACK SEGURO PARA OTRAS COLECCIONES
-    // Solo permitimos lectura a colecciones no especificadas si es gerente. 
-    // Falla seguro: Bloquear por defecto a los técnicos para colecciones desconocidas.
-    match /{colId}/{docId} {
-      allow read, write: if isManager();
-      
-      match /{document=**} {
-        allow read, write: if isManager();
-      }
+    match /settings/{settingId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /acErrors/{errorId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    match /ticketTypes/{typeId} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+
+    // ===============================================================
+    // 10) MÓDULOS ADMINISTRATIVOS, FINANCIEROS Y DE VENTAS (Solo Gerencia)
+    // ===============================================================
+    match /clients/{docId} { allow read, write: if isManager(); }
+    match /quotes/{docId} { allow read, write: if isManager(); }
+    match /invoices/{docId} { allow read, write: if isManager(); }
+    match /payments/{docId} { allow read, write: if isManager(); }
+    match /expenses/{docId} { allow read, write: if isManager(); }
+    match /receipts/{docId} { allow read, write: if isManager(); }
+    match /creditNotes/{docId} { allow read, write: if isManager(); }
+    match /deliveryNotes/{docId} { allow read, write: if isManager(); }
+    match /recurringInvoices/{docId} { allow read, write: if isManager(); }
+    match /bank_accounts/{docId} { allow read, write: if isManager(); }
+    match /treasury_movements/{docId} { allow read, write: if isManager(); }
+    match /operational_costs/{docId} { allow read, write: if isManager(); }
+    match /cost_categories/{docId} { allow read, write: if isManager(); }
+    match /cost_centers/{docId} { allow read, write: if isManager(); }
+    match /incentives/{docId} { allow read, write: if isManager(); }
+    match /incentive_types/{docId} { allow read, write: if isManager(); }
+    match /loans/{docId} { allow read, write: if isManager(); }
+    match /quality_adjustments/{docId} { allow read, write: if isManager(); }
+    match /warranty_tickets/{docId} { allow read, write: if isManager(); }
+    match /approvalRequests/{docId} { allow read, write: if isManager(); }
+    match /blockReportAudits/{docId} { allow read, write: if isManager(); }
+    match /reportTemplates/{docId} { allow read, write: if isManager(); }
+    match /error_sources/{docId} { allow read, write: if isManager(); }
+    match /erpCache/{docId} { allow read, write: if isManager(); }
+    match /fleets/{docId} { allow read, write: if isManager(); }
+    match /counters/{docId} { allow read, write: if isManager(); }
+    match /sequences/{docId} { allow read, write: if isManager(); }
+    match /roles/{docId} { allow read, write: if isManager(); }
+    match /orgs/{docId} { allow read, write: if isManager(); }
+    match /ticketCrewTokens/{docId} { allow read, write: if isManager(); }
+    match /ticket_tokens/{docId} { allow read, write: if isManager(); }
+    match /ticketTokens/{docId} { allow read, write: if isManager(); }
+
+    // ===============================================================
+    // 11) DEFAULT DENY — Denegar por defecto cualquier otra ruta
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

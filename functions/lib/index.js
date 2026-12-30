@@ -19,16 +19,16 @@ const admin = require("firebase-admin");
 const https_1 = require("firebase-functions/v2/https");
 const cache_1 = require("./erpnext/cache");
 const service_1 = require("./erpnext/service");
+const auth_1 = require("./utils/auth");
 admin.initializeApp();
 __exportStar(require("./tickets"), exports);
 __exportStar(require("./service-agent"), exports);
 __exportStar(require("./seed"), exports);
 __exportStar(require("./erpnext/triggers"), exports);
 __exportStar(require("./erpnext/quotes"), exports);
-/** Admin-only: force-refresh one or all ERP catalog cache keys. */
+/** Manager/Admin-only: force-refresh one or all ERP catalog cache keys. */
 exports.refreshErpCache = (0, https_1.onCall)(async (req) => {
-    if (!req.auth)
-        throw new https_1.HttpsError("unauthenticated", "Must be logged in.");
+    await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { key } = req.data;
     await (0, cache_1.invalidateCache)(key);
     // Pre-warm the requested key immediately (fire-and-forget the others)
@@ -38,12 +38,12 @@ exports.refreshErpCache = (0, https_1.onCall)(async (req) => {
 });
 /** Returns current freshness status of every ERP cache key. */
 exports.getErpCacheStatus = (0, https_1.onCall)(async (req) => {
-    if (!req.auth)
-        throw new https_1.HttpsError("unauthenticated", "Must be logged in.");
+    await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     return (0, cache_1.getCacheStatus)();
 });
-exports.createAdminUser = (0, https_1.onCall)(async (data) => {
-    const { email, password } = data.data;
+exports.createAdminUser = (0, https_1.onCall)(async (request) => {
+    await (0, auth_1.requireCallerRole)(request.auth, auth_1.ADMIN_ROLES);
+    const { email, password } = request.data;
     try {
         const user = await admin.auth().createUser({ email, password });
         return { success: true, uid: user.uid };

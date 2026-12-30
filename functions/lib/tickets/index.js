@@ -3,15 +3,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.createTicket = exports.createTicketFromChannel = void 0;
 const https_1 = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const auth_1 = require("../utils/auth");
 const db = admin.firestore();
 /**
  * Creates a ticket from an external channel (e.g., WhatsApp, Mobile App).
  * This function is designed to be called via HTTPS or directly from other internal functions.
  */
 exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
-    var _a, _b;
+    const caller = await (0, auth_1.requireCallerRole)(request.auth, auth_1.MANAGER_ROLES);
     const data = request.data;
-    const context = { auth: request.auth };
     // 1. Validate Input
     if (!data.channel || !data.nombreCliente || !data.mensajeInicial) {
         throw new https_1.HttpsError("invalid-argument", "Missing required fields: channel, nombreCliente, mensajeInicial");
@@ -41,7 +41,8 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
         // 3. Generate Ticket Code (Simple Counter or Random for now)
         // Ideally, use a distributed counter or transaction.
         const ticketCount = (await db.collection("tickets").count().get()).data().count;
-        const code = `TCK-2025-${String(ticketCount + 1).padStart(4, "0")}`;
+        const currentYear = new Date().getFullYear();
+        const code = `TCK-${currentYear}-${String(ticketCount + 1).padStart(4, "0")}`;
         // 4. Create Ticket
         const newTicket = {
             codigo: code,
@@ -53,7 +54,7 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
             origen: data.channel,
             clientId,
             locationId: "PENDING",
-            creadoPorId: ((_a = context.auth) === null || _a === void 0 ? void 0 : _a.uid) || "SYSTEM",
+            creadoPorId: caller.uid,
             canalContactoDetalle: data.numeroContacto,
             externalConversationId: data.externalId,
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -63,7 +64,7 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
         // 5. Create Initial Event
         await db.collection("ticketEvents").add({
             ticketId: ticketRef.id,
-            usuarioId: ((_b = context.auth) === null || _b === void 0 ? void 0 : _b.uid) || "SYSTEM",
+            usuarioId: caller.uid,
             tipoEvento: "CREACION",
             descripcion: `Ticket creado desde ${data.channel}`,
             fechaEvento: admin.firestore.FieldValue.serverTimestamp(),
@@ -76,14 +77,13 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
     }
 });
 exports.createTicket = (0, https_1.onCall)(async (request) => {
+    const caller = await (0, auth_1.requireCallerRole)(request.auth, auth_1.MANAGER_ROLES);
     const data = request.data;
-    const auth = request.auth;
-    if (!auth) {
-        throw new https_1.HttpsError("unauthenticated", "User must be logged in");
-    }
+    const auth = { uid: caller.uid };
     try {
         const ticketCount = (await db.collection("tickets").count().get()).data().count;
-        const code = `TCK-2025-${String(ticketCount + 1).padStart(4, "0")}`;
+        const currentYear = new Date().getFullYear();
+        const code = `TCK-${currentYear}-${String(ticketCount + 1).padStart(4, "0")}`;
         const newTicket = {
             codigo: code,
             titulo: data.titulo,

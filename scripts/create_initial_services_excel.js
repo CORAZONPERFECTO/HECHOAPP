@@ -1,4 +1,4 @@
-const XLSX = require('xlsx');
+const ExcelJS = require('exceljs');
 const path = require('path');
 
 const services = [
@@ -64,19 +64,24 @@ const services = [
     }
 ];
 
-const wb = XLSX.utils.book_new();
-const ws = XLSX.utils.json_to_sheet(services);
+async function main() {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("Servicios");
 
-// Set column widths
-ws['!cols'] = [
-    { wch: 20 }, // servicio
-    { wch: 100 }, // descripcion_tecnica
-    { wch: 50 }  // checklist
-];
+    worksheet.columns = [
+        { header: "servicio", key: "servicio", width: 20 },
+        { header: "descripcion_tecnica", key: "descripcion_tecnica", width: 100 },
+        { header: "checklist", key: "checklist", width: 50 },
+    ];
+    worksheet.getRow(1).font = { bold: true };
+    worksheet.addRows(services);
 
-XLSX.utils.book_append_sheet(wb, ws, "Servicios");
+    const outputPath = path.resolve(__dirname, 'initial_services.xlsx');
+    await workbook.xlsx.writeFile(outputPath);
+    console.log(`Excel file created at: ${outputPath}`);
+}
 
-const outputPath = path.resolve(__dirname, 'initial_services.xlsx');
-XLSX.writeFile(wb, outputPath);
-
-console.log(`Excel file created at: ${outputPath}`);
+main().catch((err) => {
+    console.error("Failed to create Excel file:", err);
+    process.exit(1);
+});

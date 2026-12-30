@@ -42,6 +42,7 @@
     "date-fns": "^4.1.0",
     "docx": "^9.5.1",
     "dotenv": "^17.2.3",
+    "exceljs": "^4.4.0",
     "file-saver": "^2.0.5",
     "firebase": "^12.6.0",
     "firebase-admin": "^13.6.0",
@@ -61,7 +62,6 @@
     "react-signature-canvas": "^1.1.0-alpha.2",
     "recharts": "^3.6.0",
     "tailwind-merge": "^3.4.0",
-    "xlsx": "^0.18.5",
     "zod": "^4.3.6",
     "zustand": "^5.0.9"
   },

@@ -1,5 +1,5 @@
-import { db } from "./firebase";
-import { doc, getDoc } from "firebase/firestore";
+import * as admin from "firebase-admin";
+import { getAdminApp } from "@/lib/server-auth";
 import { Quote } from "@/types/finance";
 
 const ALEGRA_API_BASE = "https://api.alegra.com/api/v1";
@@ -10,7 +10,7 @@ export interface AlegraConfig {
 }
 
 /**
- * Retrieves Alegra API configuration from environment variables or Firestore.
+ * Retrieves Alegra API configuration from environment variables or Firestore (via Admin SDK).
  */
 export async function getAlegraConfig(): Promise<AlegraConfig | null> {
     const envEmail = process.env.ALEGRA_EMAIL;
@@ -21,10 +21,11 @@ export async function getAlegraConfig(): Promise<AlegraConfig | null> {
     }
 
     try {
-        const snap = await getDoc(doc(db, "settings", "alegra"));
-        if (snap.exists()) {
+        const db = admin.firestore(getAdminApp());
+        const snap = await db.collection("settings").doc("alegra").get();
+        if (snap.exists) {
             const data = snap.data();
-            if (data.email && data.token) {
+            if (data?.email && data?.token) {
                 return { email: data.email, token: data.token };
             }
         }

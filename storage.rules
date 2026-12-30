@@ -3,67 +3,158 @@ rules_version = '2';
 // Firebase Storage Security Rules
 service firebase.storage {
   match /b/{bucket}/o {
-    
-    // Allow authenticated users to upload photos to tickets folder and public read for client reports
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuth() && request.auth.token.email != null && request.auth.token.email == 'lcaa27@gmail.com';
+    }
+
+    function userDocExists() {
+      return isAuth() && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSuperAdmin() || (userDocExists() && userData().get('activo', true) != false);
+    }
+
+    function userRole() {
+      return userDocExists() ? userData().get('rol', userData().get('role', '')) : '';
+    }
+
+    function isManager() {
+      return isSuperAdmin() || (
+        isActiveUser() &&
+        userRole() in ['ADMIN', 'GERENTE', 'GERENTE_TICKETS', 'SUPERVISOR']
+      );
+    }
+
+    function isStaff() {
+      return isManager() || (
+        isActiveUser() &&
+        userRole() in ['TECNICO', 'CONTRATISTA']
+      );
+    }
+
+    function isImage(maxMB) {
+      return request.resource != null
+        && request.resource.size <= maxMB * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    function isVideo(maxMB) {
+      return request.resource != null
+        && request.resource.size <= maxMB * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('video/.*');
+    }
+
+    function isDocumentOrImage(maxMB) {
+      return request.resource != null
+        && request.resource.size <= maxMB * 1024 * 1024
+        && request.resource.contentType != null
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'text/plain' ||
+          request.resource.contentType == 'application/json' ||
+          request.resource.contentType == 'application/msword' ||
+          request.resource.contentType == 'application/vnd.ms-excel' ||
+          request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\..*')
+        );
+    }
+
+    // Ticket videos (max 15s clips, 50MB cap)
+    match /tickets/videos/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isStaff() && isVideo(50);
+      allow delete: if isManager();
+    }
+
+    // Ticket photos and public read for client reports
     match /tickets/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow create, update: if isStaff() && (isImage(15) || isDocumentOrImage(15));
+      allow delete: if isStaff();
     }
 
-    // Allow authenticated users to upload survey photos and public read for client reports
+    // Survey photos and public read for client reports
     match /surveys/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow create, update: if isStaff() && isImage(15);
+      allow delete: if isStaff();
     }
-    
-    // Allow authenticated users to upload to reports folder and public read
+
+    // Villa / location facade photos
+    match /locations/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isStaff() && isImage(15);
+      allow delete: if isManager();
+    }
+
+    // Generated PDF reports and report media (public read for shareable report links)
     match /reports/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow create, update: if isStaff() && isDocumentOrImage(25);
+      allow delete: if isManager();
     }
 
-    // Allow authenticated users to upload project blueprints, requirements, and taller evidences
+    // Project blueprints, requirements, and taller evidences
     match /projects/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isStaff();
+      allow create, update: if isStaff() && request.resource != null && request.resource.size <= 30 * 1024 * 1024;
+      allow delete: if isManager();
     }
 
-    // Allow authenticated users to upload purchase receipts and invoices
+    // Purchase receipts and invoices
     match /receipts/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isDocumentOrImage(15);
+      allow delete: if isManager();
     }
 
-    // Allow public read for company branding assets (logos)
+    // Company branding assets (logos, stamps): public read, managers-only write/delete
     match /company/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow create, update: if isManager() && isImage(5);
+      allow delete: if isManager();
     }
 
-    // Allow authenticated users to upload HVAC error source tables and manuals
+    // HVAC error source tables and manuals
     match /error_sources/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isDocumentOrImage(20);
+      allow delete: if isManager();
     }
 
-    // Allow authenticated users to upload supplier quotes
+    // Supplier quotes (managers only)
     match /supplier_quotes/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isManager();
+      allow create, update: if isManager() && isDocumentOrImage(25);
+      allow delete: if isManager();
     }
 
-    // Allow authenticated users to upload HVAC equipment documentation and photos
+    // HVAC equipment documentation and photos
     match /hvac/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isAuth();
+      allow create, update: if isStaff() && isDocumentOrImage(20);
+      allow delete: if isManager();
     }
 
-    // Allow payment proofs
+    // Payment proofs (staff or authenticated clients uploading proofs)
     match /payments/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if isAuth();
+      allow create, update: if isAuth() && isDocumentOrImage(15);
+      allow delete: if isManager();
     }
-    
+
     // Default deny all other paths
     match /{allPaths=**} {
       allow read, write: if false;

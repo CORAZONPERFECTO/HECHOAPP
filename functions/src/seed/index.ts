@@ -5,6 +5,11 @@ import { UserRole, ClientType, EquipmentType } from "../types/schema";
 const db = admin.firestore();
 
 export const seedDatabase = onRequest(async (req, res) => {
+    if (process.env.FUNCTIONS_EMULATOR !== "true") {
+        res.status(403).send({ error: "seedDatabase is disabled outside the Firebase Emulator." });
+        return;
+    }
+
     try {
         const batch = db.batch();
 

@@ -1,4 +1,4 @@
-
+import { authFetch } from "@/lib/api-client";
 import { TicketReportNew } from "@/types/schema";
 
 export async function generatePdfWithWorker(report: TicketReportNew, orgId: string = "default-org"): Promise<void> {
@@ -28,12 +28,11 @@ export async function generatePdfWithWorker(report: TicketReportNew, orgId: stri
     console.log("🚀 Triggering PDF Worker Job:", jobId);
 
     try {
-        // Use Internal Next.js API Proxy
-        const res = await fetch("/api/jobs/pdf", {
+        // Use Internal Next.js API Proxy with Firebase ID token
+        const res = await authFetch("/api/jobs/pdf", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
-                // specific headers if needed, but no auth to worker here (handled by proxy)
             },
             body: JSON.stringify(payload)
         });

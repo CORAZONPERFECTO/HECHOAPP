@@ -1,28 +1,9 @@
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 import { NextRequest, NextResponse } from "next/server";
 import * as admin from "firebase-admin";
-import { requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
-
-// Initialize Firebase Admin SDK (singleton pattern)
-if (!admin.apps.length) {
-    try {
-        const privateKey = process.env.GCP_PRIVATE_KEY?.replace(/\\n/g, "\n");
-        if (privateKey) {
-            const serviceAccount = {
-                projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-                clientEmail: process.env.GCP_CLIENT_EMAIL,
-                privateKey: privateKey,
-            };
-
-            admin.initializeApp({
-                credential: admin.credential.cert(serviceAccount as admin.ServiceAccount),
-            });
-        }
-    } catch (error) {
-        console.warn("Failed to initialize Firebase Admin during build:", error);
-    }
-}
+import { getAdminApp, requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
 
 export async function POST(req: NextRequest) {
     try {
@@ -38,9 +19,12 @@ export async function POST(req: NextRequest) {
             );
         }
 
+        const app = getAdminApp();
+        const db = admin.firestore(app);
+
         // Solo un ADMIN puede modificar la cuenta de otro ADMIN (evita escalada por un gerente).
         if (authz.ctx.role !== "ADMIN" && uid !== authz.ctx.uid) {
-            const target = await admin.firestore().collection("users").doc(uid).get();
+            const target = await db.collection("users").doc(uid).get();
             const targetRole = String(target.data()?.rol || target.data()?.role || "");
             if (targetRole === "ADMIN") {
                 return NextResponse.json({ error: "Solo un ADMIN puede modificar a otro ADMIN." }, { status: 403 });
@@ -67,7 +51,7 @@ export async function POST(req: NextRequest) {
         }
 
         if (Object.keys(updatePayload).length > 0) {
-            await admin.auth().updateUser(uid, updatePayload);
+            await admin.auth(app).updateUser(uid, updatePayload);
         }
 
         // Keep Firestore in sync
@@ -80,7 +64,7 @@ export async function POST(req: NextRequest) {
                 firestoreUpdate.nombre = displayName;
                 firestoreUpdate.displayName = displayName;
             }
-            await admin.firestore().collection("users").doc(uid).set(firestoreUpdate, { merge: true });
+            await db.collection("users").doc(uid).set(firestoreUpdate, { merge: true });
         }
 
         return NextResponse.json({ success: true, message: "Datos actualizados correctamente en Auth y Base de Datos." });

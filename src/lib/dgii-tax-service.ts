@@ -1,7 +1,7 @@
 import { Purchase } from "@/types/purchase";
 import { Invoice } from "@/types/schema";
-import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
+import { exportToExcel } from "@/lib/excel-utils";
 
 export interface Formato606Row {
     rncCedula: string;
@@ -251,15 +251,10 @@ export function exportFormato606Txt(purchases: Purchase[], rnc: string = "131947
     saveAs(blob, `606_${rnc}_${p}.txt`);
 }
 
-export function exportFormato606Excel(purchases: Purchase[], rnc: string = "131947532", periodo: string = "") {
+export async function exportFormato606Excel(purchases: Purchase[], rnc: string = "131947532", periodo: string = "") {
     const { rows } = buildFormato606(purchases, rnc, periodo);
     const p = periodo || new Date().toISOString().slice(0, 7).replace("-", "");
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Formato 606");
-    const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    const blob = new Blob([excelBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-    saveAs(blob, `Formato_606_${rnc}_${p}.xlsx`);
+    await exportToExcel(rows as unknown as Record<string, unknown>[], `Formato_606_${rnc}_${p}`, "Formato 606");
 }
 
 export function exportFormato607Txt(invoices: Invoice[], rnc: string = "131947532", periodo: string = "") {
@@ -269,13 +264,8 @@ export function exportFormato607Txt(invoices: Invoice[], rnc: string = "13194753
     saveAs(blob, `607_${rnc}_${p}.txt`);
 }
 
-export function exportFormato607Excel(invoices: Invoice[], rnc: string = "131947532", periodo: string = "") {
+export async function exportFormato607Excel(invoices: Invoice[], rnc: string = "131947532", periodo: string = "") {
     const { rows } = buildFormato607(invoices, rnc, periodo);
     const p = periodo || new Date().toISOString().slice(0, 7).replace("-", "");
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Formato 607");
-    const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    const blob = new Blob([excelBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-    saveAs(blob, `Formato_607_${rnc}_${p}.xlsx`);
+    await exportToExcel(rows as unknown as Record<string, unknown>[], `Formato_607_${rnc}_${p}`, "Formato 607");
 }

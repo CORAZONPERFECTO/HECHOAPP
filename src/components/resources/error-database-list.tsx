@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Plus, Search, AlertTriangle, Tag, Download, Upload, FileSpreadsheet, Loader2 } from "lucide-react";
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, doc, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import * as XLSX from 'xlsx';
+import { exportToExcel, readExcelFile } from "@/lib/excel-utils";
 
 interface ErrorDatabaseListProps {
     onSelect: (error: ACError) => void;
@@ -58,7 +58,7 @@ export function ErrorDatabaseList({ onSelect, onNew, currentUserRole }: ErrorDat
         return matchesBrand && matchesSearch;
     });
 
-    const handleExport = () => {
+    const handleExport = async () => {
         const dataToExport = errors.map(e => ({
             Marca: e.brand,
             Modelo: e.model || "",
@@ -70,10 +70,7 @@ export function ErrorDatabaseList({ onSelect, onNew, currentUserRole }: ErrorDat
             Tags: e.tags?.join(", ") || ""
         }));
 
-        const ws = XLSX.utils.json_to_sheet(dataToExport);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Errores");
-        XLSX.writeFile(wb, "base_errores_aire.xlsx");
+        await exportToExcel(dataToExport, "base_errores_aire", "Errores");
     };
 
     const handleImportClick = () => {
@@ -93,10 +90,7 @@ export function ErrorDatabaseList({ onSelect, onNew, currentUserRole }: ErrorDat
                 const text = await file.text();
                 jsonData = JSON.parse(text);
             } else {
-                const data = await file.arrayBuffer();
-                const workbook = XLSX.read(data);
-                const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-                jsonData = XLSX.utils.sheet_to_json(worksheet) as Record<string, any>[];
+                jsonData = await readExcelFile<Record<string, any>>(file);
             }
 
             let count = 0;
@@ -189,7 +183,7 @@ export function ErrorDatabaseList({ onSelect, onNew, currentUserRole }: ErrorDat
                                     type="file"
                                     ref={fileInputRef}
                                     onChange={handleFileChange}
-                                    accept=".xlsx, .xls, .json"
+                                    accept=".xlsx, .json"
                                     className="hidden"
                                 />
                             </>

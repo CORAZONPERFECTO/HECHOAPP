@@ -5,6 +5,10 @@ const https_1 = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const db = admin.firestore();
 exports.seedDatabase = (0, https_1.onRequest)(async (req, res) => {
+    if (process.env.FUNCTIONS_EMULATOR !== "true") {
+        res.status(403).send({ error: "seedDatabase is disabled outside the Firebase Emulator." });
+        return;
+    }
     try {
         const batch = db.batch();
         // 1. Create Users

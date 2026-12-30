@@ -1,28 +1,9 @@
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 import { NextRequest, NextResponse } from "next/server";
 import * as admin from "firebase-admin";
-import { requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
-
-// Initialize Firebase Admin SDK
-if (!admin.apps.length) {
-    try {
-        const privateKey = process.env.GCP_PRIVATE_KEY?.replace(/\\n/g, "\n");
-        if (privateKey) {
-            const serviceAccount = {
-                projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-                clientEmail: process.env.GCP_CLIENT_EMAIL,
-                privateKey: privateKey,
-            };
-
-            admin.initializeApp({
-                credential: admin.credential.cert(serviceAccount as admin.ServiceAccount),
-            });
-        }
-    } catch (error) {
-        console.warn("Failed to initialize Firebase Admin:", error);
-    }
-}
+import { getAdminApp, requireAuth, MANAGER_ROLES } from "@/lib/server-auth";
 
 export async function POST(req: NextRequest) {
     try {
@@ -39,8 +20,11 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: "No puedes eliminar tu propia cuenta." }, { status: 400 });
         }
 
+        const app = getAdminApp();
+        const db = admin.firestore(app);
+
         if (authz.ctx.role !== "ADMIN") {
-            const target = await admin.firestore().collection("users").doc(uid).get();
+            const target = await db.collection("users").doc(uid).get();
             const targetRole = String(target.data()?.rol || target.data()?.role || "");
             if (targetRole === "ADMIN") {
                 return NextResponse.json({ error: "Solo un ADMIN puede eliminar a otro ADMIN." }, { status: 403 });
@@ -49,7 +33,7 @@ export async function POST(req: NextRequest) {
 
         // 1. Borrar de Firebase Auth (si existe)
         try {
-            await admin.auth().deleteUser(uid);
+            await admin.auth(app).deleteUser(uid);
             console.log("Usuario borrado de Auth:", uid);
         } catch (authError: any) {
             // Si el usuario no existe en Auth, no importa, seguimos para borrarlo de Firestore
@@ -59,7 +43,7 @@ export async function POST(req: NextRequest) {
         }
 
         // 2. Borrar de Firestore
-        await admin.firestore().collection("users").doc(uid).delete();
+        await db.collection("users").doc(uid).delete();
         console.log("Usuario borrado de Firestore:", uid);
 
         return NextResponse.json({ success: true, message: "Usuario eliminado completamente del sistema." });

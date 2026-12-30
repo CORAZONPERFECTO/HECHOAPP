@@ -1,10 +1,15 @@
-
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuth, STAFF_ROLES } from "@/lib/server-auth";
+
+export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
     try {
+        const authz = await requireAuth(req, STAFF_ROLES);
+        if (!authz.ok) return authz.response;
+
         const body = await req.json();
-        const { orgId, jobId, type, input } = body;
+        const { orgId, jobId, type } = body;
 
         if (!orgId || !jobId || !type) {
             return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
@@ -13,7 +18,12 @@ export async function POST(req: NextRequest) {
         // Configuration
         // Use 127.0.0.1 instead of localhost to avoid Node 18+ IPv6 resolution issues
         const WORKER_URL = process.env.PYTHON_WORKER_URL || "http://127.0.0.1:8000";
-        const WORKER_TOKEN = process.env.PY_WORKER_TOKEN || "dev-token";
+        const WORKER_TOKEN = process.env.PY_WORKER_TOKEN || (process.env.NODE_ENV === "production" ? "" : "dev-token");
+
+        if (!WORKER_TOKEN) {
+            console.error("[API] Missing PY_WORKER_TOKEN in production environment.");
+            return NextResponse.json({ error: "PDF worker is not configured." }, { status: 503 });
+        }
 
         console.log(`[API] Proxying Job ${jobId} to Worker at ${WORKER_URL}`);
 
