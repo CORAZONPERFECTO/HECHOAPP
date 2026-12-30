@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getGeminiModel } from "@/lib/vertex-client";
-import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { searchInventoryTool } from "@/lib/ai-tools";
 import { requireAuth, isAllowedImageUrl } from "@/lib/server-auth";
+import {
+    AI_MODELS,
+    buildMediaContent,
+    getGenAIClient,
+    InlineMediaInput,
+    parseModelJson,
+    runInteraction,
+} from "@/lib/ai/client";
+
+export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
     try {
@@ -14,8 +22,6 @@ export async function POST(req: NextRequest) {
         if (!prompt && !context && !image && !imageUrl && (!imageUrls || imageUrls.length === 0)) {
             return NextResponse.json({ error: "Missing prompt, image, or content to process" }, { status: 400 });
         }
-
-        const model = await getGeminiModel();
 
         // Construct a system-like instruction based on the task
         // Vertex AI API (Gemini) takes parts
@@ -228,122 +234,129 @@ INSTRUCCIONES:
             systemInstruction += "Responde de manera útil, concisa y profesional.";
         }
 
-        // Construct the parts
-        const parts: any[] = [];
+        const isJsonTask = [
+            "generate-report",
+            "parse-invoice",
+            "generate-quote",
+            "parse-ticket",
+            "extract-gauge-readings",
+            "summarize-area",
+        ].includes(task);
 
-        // Add System Instruction as text first (Gemini 1.5/2.0 often favors this as part of user prompt or system instruction param)
-        // Since we are using the 'parts' array for the user message, let's prepend the system context there if not supported directly in lib yet, 
-        // BUT vertex-client might support systemInstruction. 
-        // For safety/flexibility with multimodal, let's combine text.
+        // Construct Interactions API multimodal inputs
+        const inputs: InlineMediaInput[] = [
+            {
+                type: "text",
+                text: `CONTENIDO:\n"${prompt || context || "Analiza la imagen adjunta"}"`,
+            },
+        ];
 
-        const finalPrompt = `${systemInstruction}\n\n---\nCONTENIDO:\n"${prompt || context || "Analiza la imagen adjunta"}"\n---`;
+        const urlsToFetch: string[] = [];
+        if (imageUrl) urlsToFetch.push(imageUrl);
+        if (Array.isArray(imageUrls)) {
+            for (const u of imageUrls) {
+                if (typeof u === "string" && u) urlsToFetch.push(u);
+            }
+        }
 
-        parts.push({ text: finalPrompt });
+        if (image) {
+            inputs.push(buildMediaContent(String(image), "image/jpeg"));
+        }
 
-        let imageBase64 = image;
-
-        // If imageUrl provided, fetch it (solo desde hosts permitidos para evitar SSRF)
-        if (imageUrl) {
-            if (!isAllowedImageUrl(imageUrl)) {
+        // Fetch remote images only from allowlisted hosts (prevents SSRF)
+        for (const remoteUrl of urlsToFetch) {
+            if (!isAllowedImageUrl(remoteUrl)) {
                 return NextResponse.json({ error: "URL de imagen no permitida." }, { status: 400 });
             }
             try {
-                const imgRes = await fetch(imageUrl);
+                const imgRes = await fetch(remoteUrl);
+                const contentType = imgRes.headers.get("content-type") || "image/jpeg";
                 const arrayBuffer = await imgRes.arrayBuffer();
-                imageBase64 = Buffer.from(arrayBuffer).toString('base64');
+                inputs.push(buildMediaContent(Buffer.from(arrayBuffer).toString("base64"), contentType));
             } catch (e) {
                 console.error("Error fetching image URL:", e);
-                // Continue without image or fail? Fail better.
                 return NextResponse.json({ error: "Failed to download image from URL" }, { status: 400 });
             }
         }
 
-        if (imageBase64) {
-            // Expecting 'image' to be base64 string without data:image/xxx prefix preferably, or strip it
-            const base64Data = imageBase64.replace(/^data:image\/\w+;base64,/, "");
-            parts.push({
-                inlineData: {
-                    mimeType: "image/jpeg",
-                    data: base64Data
-                }
-            });
-        }
-
-        let result;
-        let response;
         let text = "";
 
-        if (task === 'generate-quote') {
-            const apiKey = process.env.GEMINI_API_KEY;
-            const genAIInstance = new GoogleGenerativeAI(apiKey!);
-            const modelWithTools = genAIInstance.getGenerativeModel({
-                model: 'gemini-2.5-flash',
-                generationConfig: {
-                    maxOutputTokens: 2048,
-                    temperature: 0.3,
-                    topP: 0.8,
+        if (task === "generate-quote") {
+            const ai = getGenAIClient();
+            const inventoryTools = [
+                {
+                    type: "function" as const,
+                    name: "searchInventory",
+                    description:
+                        'Busca productos, repuestos, herramientas y materiales reales en el catálogo de inventario por palabras clave (ej: "capacitor", "refrigerante", "compresor"). Devuelve nombre, precio y descripción.',
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            query: {
+                                type: "string",
+                                description: 'Palabra clave de búsqueda, ej. "capacitor" o "R410A"',
+                            },
+                        },
+                        required: ["query"],
+                    },
                 },
-                tools: [{
-                    functionDeclarations: [
-                        {
-                            name: 'searchInventory',
-                            description: 'Busca productos, repuestos, herramientas y materiales reales en el catálogo de inventario por palabras clave (ej: "capacitor", "refrigerante", "compresor"). Devuelve nombre, precio y descripción.',
-                            parameters: {
-                                type: SchemaType.OBJECT,
-                                properties: {
-                                    query: {
-                                        type: SchemaType.STRING,
-                                        description: 'Palabra clave de búsqueda, ej. "capacitor" o "R410A"'
-                                    }
-                                },
-                                required: ['query']
-                            }
-                        }
-                    ]
-                }]
+            ];
+
+            let interaction = await ai.interactions.create({
+                model: AI_MODELS.DEFAULT,
+                input: inputs,
+                system_instruction: systemInstruction,
+                tools: inventoryTools,
+                store: true,
+                generation_config: { thinking_level: "low" },
             });
 
-            result = await modelWithTools.generateContent({
-                contents: [{ role: 'user', parts }]
-            });
+            const functionCallSteps = (interaction.steps || []).filter(
+                (step): step is Extract<typeof step, { type: "function_call" }> =>
+                    step.type === "function_call"
+            );
 
-            response = result.response;
-            const functionCalls = response.functionCalls ? response.functionCalls() : undefined;
+            if (functionCallSteps.length > 0) {
+                const toolResults = [];
+                for (const callStep of functionCallSteps) {
+                    if (callStep.name === "searchInventory") {
+                        const queryArg = String(callStep.arguments?.query || "");
+                        const toolResult = await searchInventoryTool(queryArg);
+                        toolResults.push({
+                            type: "function_result" as const,
+                            call_id: callStep.id,
+                            name: callStep.name,
+                            result: toolResult as Record<string, unknown>,
+                        });
+                    }
+                }
 
-            if (functionCalls && functionCalls.length > 0) {
-                const call = functionCalls[0];
-                if (call.name === 'searchInventory') {
-                    const args = call.args as { query: string };
-                    const toolResult = await searchInventoryTool(args.query);
-
+                if (toolResults.length > 0) {
                     console.log(`[Gemini Route] Suministrando resultados de la herramienta al modelo...`);
-
-                    const secondResult = await modelWithTools.generateContent({
-                        contents: [
-                            { role: 'user', parts },
-                            response.candidates![0].content,
-                            {
-                                role: 'function',
-                                parts: [{
-                                    functionResponse: {
-                                        name: 'searchInventory',
-                                        response: toolResult
-                                    }
-                                }]
-                            }
-                        ]
+                    interaction = await ai.interactions.create({
+                        model: AI_MODELS.DEFAULT,
+                        previous_interaction_id: interaction.id,
+                        input: toolResults,
+                        system_instruction: systemInstruction,
+                        tools: inventoryTools,
+                        store: true,
+                        generation_config: { thinking_level: "low" },
+                        response_format: {
+                            type: "text",
+                            mime_type: "application/json",
+                        },
                     });
-
-                    response = secondResult.response;
                 }
             }
-            text = response.text();
+
+            text = interaction.output_text || "";
         } else {
-            result = await model.generateContent({
-                contents: [{ role: 'user', parts }]
+            text = await runInteraction({
+                input: inputs,
+                systemInstruction,
+                json: isJsonTask,
+                thinkingLevel: "low",
             });
-            response = result.response;
-            text = response.text();
         }
 
         if (!text) {
@@ -351,24 +364,20 @@ INSTRUCCIONES:
         }
 
         // --- JSON Parsing Logic ---
-        if (['generate-report', 'parse-invoice', 'generate-quote', 'parse-ticket', 'extract-gauge-readings', 'summarize-area'].includes(task)) {
+        if (isJsonTask) {
             try {
-                // Robust JSON extraction
-                const jsonMatch = text.match(/\{[\s\S]*\}/);
-                const jsonString = jsonMatch ? jsonMatch[0] : text;
-                const cleanText = jsonString.replace(/```json/g, '').replace(/```/g, '').trim();
-                const jsonResponse = JSON.parse(cleanText);
+                const jsonResponse = parseModelJson(text);
                 return NextResponse.json({ output: jsonResponse });
-            } catch (e) {
+            } catch {
                 console.error(`Failed to parse Gemini JSON for task ${task}:`, text);
                 return NextResponse.json({ error: "La IA no generó un formato válido.", raw: text }, { status: 500 });
             }
         }
 
         return NextResponse.json({ output: text.trim() });
-
-    } catch (error: any) {
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "Error interno del servidor";
         console.error("Gemini API Error:", error);
-        return NextResponse.json({ error: error.message || "Error interno del servidor" }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

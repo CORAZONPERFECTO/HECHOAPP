@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { requireAuth } from "@/lib/server-auth";
+import {
+    runInteraction,
+    buildMediaContent,
+    parseModelJson,
+    InlineMediaInput,
+} from "@/lib/ai/client";
+
+export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
     try {
@@ -9,27 +16,17 @@ export async function POST(req: NextRequest) {
 
         const formData = await req.formData();
         const brand = formData.get("brand") as string;
-        const model = formData.get("model") as string || "General";
-        const photos = formData.getAll("photos") as File[]; // Expecting files
+        const model = (formData.get("model") as string) || "General";
+        const photos = formData.getAll("photos") as File[];
 
         if (!photos || photos.length === 0) {
             return NextResponse.json({ error: "No photos provided" }, { status: 400 });
         }
 
-        const apiKey = process.env.GEMINI_API_KEY;
-        if (!apiKey) {
-            console.error("Missing GEMINI_API_KEY");
-            return NextResponse.json({ error: "Server configuration error: Missing Credentials" }, { status: 500 });
-        }
-
-        const genAI = new GoogleGenerativeAI(apiKey);
-        const generativeModel = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-
-        const parts: any[] = [];
-
-        // Add prompt
-        parts.push({
-            text: `Analyze these images of Air Conditioner error code tables.
+        const inputs: InlineMediaInput[] = [
+            {
+                type: "text",
+                text: `Analyze these images of Air Conditioner error code tables.
             Brand: ${brand}
             Model: ${model}
 
@@ -48,33 +45,25 @@ export async function POST(req: NextRequest) {
             1. Transcribe codes exactly as seen.
             2. Translate descriptions and solutions to Technical Spanish (Español Neutro).
             3. If a column is missing (e.g. solution), try to infer it from standard AC knowledge or leave empty.
-            4. Return ONLY the valid JSON array, no markdown blocks.`
-        });
+            4. Return ONLY the valid JSON array, no markdown blocks.`,
+            },
+        ];
 
-        // Add images
         for (const photo of photos) {
             const buffer = Buffer.from(await photo.arrayBuffer());
             const base64 = buffer.toString("base64");
-            parts.push({
-                inlineData: {
-                    mimeType: photo.type,
-                    data: base64
-                }
-            });
+            inputs.push(buildMediaContent(base64, photo.type || "image/jpeg"));
         }
 
-        const result = await generativeModel.generateContent({
-            contents: [{ role: "user", parts: parts }],
+        const text = await runInteraction({
+            input: inputs,
+            json: true,
+            thinkingLevel: "low",
         });
 
-        const response = result.response;
-        const text = response.text();
-
-        // Parse JSON
-        let extractedErrors = [];
+        let extractedErrors: unknown[] = [];
         try {
-            const cleanText = text?.replace(/```json/g, "").replace(/```/g, "").trim() || "[]";
-            extractedErrors = JSON.parse(cleanText);
+            extractedErrors = parseModelJson<unknown[]>(text);
         } catch (e) {
             console.error("JSON Parse Error", e, text);
             return NextResponse.json({ error: "Failed to parse AI response", raw: text }, { status: 500 });
@@ -83,11 +72,11 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
             success: true,
             data: extractedErrors,
-            raw: text
+            raw: text,
         });
-
-    } catch (error: any) {
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "Internal Server Error";
         console.error("API Error:", error);
-        return NextResponse.json({ error: error.message || "Internal Server Error" }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

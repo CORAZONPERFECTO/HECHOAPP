@@ -1,12 +1,12 @@
-
 import { db, storage } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp, runTransaction, doc, query, where, getDocs, orderBy, Timestamp } from "firebase/firestore";
 import { Purchase, PurchaseItem } from "@/types/purchase";
 import { registerMovement } from "./inventory-service";
 import { cleanUndefined } from "./utils";
+import { authFetch } from "./api-client";
 
 // Helper for mathematical integrity
-function validatePurchaseIntegrity(data: { items: any[], subtotal: number, tax: number, total: number }) {
+export function validatePurchaseIntegrity(data: { items: any[], subtotal: number, tax: number, total: number }) {
     const calculatedSubtotal = data.items.reduce((sum, item) => sum + (item.total || 0), 0);
     const calculatedTotal = calculatedSubtotal + data.tax;
 
@@ -21,9 +21,6 @@ function validatePurchaseIntegrity(data: { items: any[], subtotal: number, tax: 
         throw new Error(`Integrity Error: Subtotal + Tax (${calculatedTotal.toFixed(2)}) does not match Total (${data.total.toFixed(2)})`);
     }
 }
-
-
-
 
 export async function registerPurchase(purchaseData: Omit<Purchase, 'id' | 'createdAt' | 'createdByUserId'> & {
     userId: string;
@@ -42,27 +39,24 @@ export async function registerPurchase(purchaseData: Omit<Purchase, 'id' | 'crea
         total: purchaseData.total
     });
 
-    // 2. Duplicate Check (NCF / e-NCF + Provider)
-    if (purchaseData.ncf) {
-        const q = query(
-            collection(db, "purchases"),
-            where("ncf", "==", purchaseData.ncf),
-            where("providerName", "==", purchaseData.providerName)
-        );
-        const duplicateSnap = await getDocs(q);
-        if (!duplicateSnap.empty) {
-            throw new Error(`Factura Duplicada: Ya existe una compra de ${purchaseData.providerName} con el NCF ${purchaseData.ncf}.`);
-        }
-    }
-    if (purchaseData.eNcf) {
-        const q = query(
-            collection(db, "purchases"),
-            where("eNcf", "==", purchaseData.eNcf),
-            where("providerName", "==", purchaseData.providerName)
-        );
-        const duplicateSnap = await getDocs(q);
-        if (!duplicateSnap.empty) {
-            throw new Error(`Factura Duplicada: Ya existe una compra de ${purchaseData.providerName} con el e-NCF ${purchaseData.eNcf}.`);
+    // 2. Duplicate Check (NCF / e-NCF + Provider) via server Admin SDK route
+    if (purchaseData.ncf || purchaseData.eNcf) {
+        const res = await authFetch("/api/purchases/check-duplicate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                ncf: purchaseData.ncf,
+                eNcf: purchaseData.eNcf,
+                providerName: purchaseData.providerName,
+            }),
+        });
+
+        if (res.ok) {
+            const check = await res.json();
+            if (check.duplicate) {
+                const label = check.field === "eNcf" ? "e-NCF" : "NCF";
+                throw new Error(`Factura Duplicada: Ya existe una compra de ${purchaseData.providerName} con el ${label} ${check.code}.`);
+            }
         }
     }
 

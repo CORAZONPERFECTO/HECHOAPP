@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { requireAuth } from "@/lib/server-auth";
+import {
+    AI_MODELS,
+    buildMediaContent,
+    InlineMediaInput,
+    parseModelJson,
+    runInteraction,
+} from "@/lib/ai/client";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -84,14 +90,12 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ success: false, error: "Se requiere un texto dictado o una imagen." }, { status: 400 });
         }
 
-        const apiKey = process.env.GEMINI_API_KEY;
+        const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
         if (!apiKey) {
             // If no API key configured, use fallback parser
             const fallbackResult = fallbackRuleBasedParser(transcript, currencyPreference);
             return NextResponse.json({ success: true, data: fallbackResult, isFallback: true });
         }
-
-        const genAI = new GoogleGenerativeAI(apiKey);
 
         const prompt = `Eres un asistente experto de ventas y cotizaciones para HECHO SRL, una prestigiosa empresa de ingeniería de climatización (HVAC), refrigeración y proyectos de mantenimiento en República Dominicana.
 Tu tarea es analizar el dictado por voz o la instrucción en lenguaje natural del usuario (y/o la imagen adjunta de un equipo) y generar una PROPUESTA / COTIZACIÓN FORMAL ESTRUCTURADA en formato JSON.
@@ -142,63 +146,40 @@ INSTRUCCIONES CLAVE DE COTIZACIÓN EN REPÚBLICA DOMINICANA:
   "notes": "Incluye mano de obra calificada, revisión de presiones y termometría."
 }`;
 
-        const parts: any[] = [{ text: prompt }];
+        const inputs: InlineMediaInput[] = [{ type: "text", text: prompt }];
 
         if (transcript) {
-            parts.push({ text: `DICTADO / SOLICITUD DEL USUARIO:\n"${transcript}"` });
+            inputs.push({ type: "text", text: `DICTADO / SOLICITUD DEL USUARIO:\n"${transcript}"` });
         }
 
         if (currencyPreference) {
-            parts.push({ text: `PREFERENCIA DE MONEDA: ${currencyPreference}` });
+            inputs.push({ type: "text", text: `PREFERENCIA DE MONEDA: ${currencyPreference}` });
         }
 
         if (image) {
-            const base64Data = image.replace(/^data:image\/\w+;base64,/, "");
-            parts.push({
-                inlineData: {
-                    mimeType: "image/jpeg",
-                    data: base64Data
-                }
-            });
+            inputs.push(buildMediaContent(String(image), "image/jpeg"));
         }
 
-        // List of currently supported active models for Gemini API
-        const CANDIDATE_MODELS = [
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
-            "gemini-2.5-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash",
-            "gemini-flash-latest"
-        ];
-        
+        const CANDIDATE_MODELS = [AI_MODELS.DEFAULT, AI_MODELS.FAST];
         let responseText = "";
-        let lastError: any = null;
 
         for (const modelName of CANDIDATE_MODELS) {
             try {
                 console.log(`[Voice Quote Parser] Intentando con modelo: ${modelName}`);
-                const model = genAI.getGenerativeModel({
+                responseText = await runInteraction({
                     model: modelName,
-                    generationConfig: {
-                        temperature: 0.2,
-                        maxOutputTokens: 2048,
-                        responseMimeType: "application/json"
-                    }
+                    input: inputs,
+                    json: true,
+                    thinkingLevel: "minimal",
+                    apiKey,
                 });
-
-                const result = await model.generateContent({ contents: [{ role: "user", parts }] });
-                responseText = result.response.text();
                 if (responseText) {
                     console.log(`[Voice Quote Parser] Éxito con modelo ${modelName}`);
                     break;
                 }
-            } catch (modelErr: any) {
-                console.warn(`[Voice Quote Parser] Falló modelo ${modelName}:`, modelErr.message);
-                lastError = modelErr;
-                // Wait 400ms before falling back to the next model
-                await new Promise((resolve) => setTimeout(resolve, 400));
+            } catch (modelErr: unknown) {
+                const msg = modelErr instanceof Error ? modelErr.message : String(modelErr);
+                console.warn(`[Voice Quote Parser] Falló modelo ${modelName}:`, msg);
             }
         }
 
@@ -212,15 +193,7 @@ INSTRUCCIONES CLAVE DE COTIZACIÓN EN REPÚBLICA DOMINICANA:
             });
         }
 
-        // Clean any markdown formatting if present
-        let cleanJson = responseText.trim();
-        if (cleanJson.startsWith("```json")) {
-            cleanJson = cleanJson.replace(/^```json\s*/, "").replace(/\s*```$/, "");
-        } else if (cleanJson.startsWith("```")) {
-            cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
-        }
-
-        const parsedData = JSON.parse(cleanJson);
+        const parsedData = parseModelJson<any>(responseText);
 
         // Sanitize numbers and calculate totals to guarantee consistency
         let netTotal = 0;

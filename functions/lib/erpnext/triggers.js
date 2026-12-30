@@ -27,7 +27,6 @@ const OTHER_COSTS_ITEM_CODE = "Otros Gastos";
 // Only acts when `estado` transitions to "CERRADO".
 // ---------------------------------------------------------------------------
 exports.onTicketClosed = (0, firestore_1.onDocumentUpdated)("tickets/{ticketId}", async (event) => {
-    var _a, _b, _c, _d, _e;
     const { ticketId } = event.params;
     const change = event.data;
     if (!change)
@@ -107,7 +106,8 @@ exports.onTicketClosed = (0, firestore_1.onDocumentUpdated)("tickets/{ticketId}"
             // --- Strategy B: use profitability fields ---
             console.log("Building invoice from profitability fields (laborHours / materialsCost / otherCosts).");
             if (newData.laborHours && newData.laborHours > 0) {
-                const defaultLaborRate = (_a = newData.laborRate) !== null && _a !== void 0 ? _a : await service_1.erpNextService.getItemPrice(LABOR_ITEM_CODE).catch(() => 0);
+                const defaultLaborRate = newData.laborRate
+                    ?? await service_1.erpNextService.getItemPrice(LABOR_ITEM_CODE).catch(() => 0);
                 invoiceItems.push({
                     item_code: LABOR_ITEM_CODE,
                     qty: newData.laborHours,
@@ -138,13 +138,13 @@ exports.onTicketClosed = (0, firestore_1.onDocumentUpdated)("tickets/{ticketId}"
         else {
             // --- Strategy C: single-item fallback based on service type ---
             console.log("No items or profitability data – using service-type fallback.");
-            const itemCode = (_b = SERVICE_TYPE_ITEM_MAP[newData.tipoServicio]) !== null && _b !== void 0 ? _b : DEFAULT_ITEM_CODE;
+            const itemCode = SERVICE_TYPE_ITEM_MAP[newData.tipoServicio] ?? DEFAULT_ITEM_CODE;
             const rate = await service_1.erpNextService.getItemPrice(itemCode).catch(() => 0);
             invoiceItems.push({
                 item_code: itemCode,
                 qty: 1,
                 rate,
-                description: `${newData.titulo} – ${(_d = (_c = newData.descripcion) === null || _c === void 0 ? void 0 : _c.slice(0, 200)) !== null && _d !== void 0 ? _d : ""}`,
+                description: `${newData.titulo} – ${newData.descripcion?.slice(0, 200) ?? ""}`,
                 uom: "Unit",
             });
         }
@@ -159,7 +159,7 @@ exports.onTicketClosed = (0, firestore_1.onDocumentUpdated)("tickets/{ticketId}"
             posting_date: today,
             due_date: today,
             items: invoiceItems,
-            docstatus: 0,
+            docstatus: 0, // Draft – must be submitted manually in ERPNext
             po_no: newData.codigo,
             remarks: `Generado automáticamente desde HECHOAPP – Ticket ${ticketId}`,
         });
@@ -177,7 +177,7 @@ exports.onTicketClosed = (0, firestore_1.onDocumentUpdated)("tickets/{ticketId}"
         // Write sync failure to a dedicated error collection for retry/audit
         await getDb().collection("erpSyncErrors").add({
             ticketId,
-            ticketCode: (_e = newData.codigo) !== null && _e !== void 0 ? _e : null,
+            ticketCode: newData.codigo ?? null,
             error: error instanceof Error ? error.message : String(error),
             failedAt: admin.firestore.FieldValue.serverTimestamp(),
             retryCount: 0,

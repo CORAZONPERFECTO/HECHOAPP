@@ -53,9 +53,8 @@ exports.whatsappWebhook = (0, https_1.onRequest)(async (req, res) => {
     res.sendStatus(405); // Method not allowed
 });
 async function handleIncomingMessage(message, metadata) {
-    var _a;
     const from = message.from; // Phone number
-    const textBody = ((_a = message.text) === null || _a === void 0 ? void 0 : _a.body) || '';
+    const textBody = message.text?.body || '';
     const messageType = message.type;
     // const phoneId = metadata.phone_number_id;
     // A. Resolve Conversation by Phone Number

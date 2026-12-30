@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.requireCallerRole = exports.STAFF_ROLES = exports.MANAGER_ROLES = exports.ADMIN_ROLES = void 0;
+exports.STAFF_ROLES = exports.MANAGER_ROLES = exports.ADMIN_ROLES = void 0;
+exports.requireCallerRole = requireCallerRole;
 const admin = require("firebase-admin");
 const https_1 = require("firebase-functions/v2/https");
 exports.ADMIN_ROLES = ["ADMIN"];
@@ -12,11 +13,10 @@ const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "lcaa27@gmail.com").
  * Reads both `rol` and legacy `role` fields from `users/{uid}` to stay consistent with firestore.rules and server-auth.ts.
  */
 async function requireCallerRole(auth, allowedRoles = exports.MANAGER_ROLES) {
-    var _a;
     if (!auth) {
         throw new https_1.HttpsError("unauthenticated", "Debes iniciar sesión para realizar esta acción.");
     }
-    const email = typeof ((_a = auth.token) === null || _a === void 0 ? void 0 : _a.email) === "string" ? auth.token.email.toLowerCase() : null;
+    const email = typeof auth.token?.email === "string" ? auth.token.email.toLowerCase() : null;
     let role = "";
     if (email && email === SUPER_ADMIN_EMAIL) {
         role = "ADMIN";
@@ -27,12 +27,11 @@ async function requireCallerRole(auth, allowedRoles = exports.MANAGER_ROLES) {
         if (data && data.activo === false) {
             throw new https_1.HttpsError("permission-denied", "Tu cuenta se encuentra desactivada.");
         }
-        role = String((data === null || data === void 0 ? void 0 : data.rol) || (data === null || data === void 0 ? void 0 : data.role) || "");
+        role = String(data?.rol || data?.role || "");
     }
     if (!allowedRoles.includes(role)) {
         throw new https_1.HttpsError("permission-denied", "No tienes permisos suficientes para esta operación.");
     }
     return { uid: auth.uid, email, role };
 }
-exports.requireCallerRole = requireCallerRole;
 //# sourceMappingURL=auth.js.map

@@ -34,7 +34,7 @@ exports.refreshErpCache = (0, https_1.onCall)(async (req) => {
     // Pre-warm the requested key immediately (fire-and-forget the others)
     if (key)
         await (0, cache_1.getCatalog)(key, service_1.erpNextService);
-    return { success: true, refreshed: key !== null && key !== void 0 ? key : "all" };
+    return { success: true, refreshed: key ?? "all" };
 });
 /** Returns current freshness status of every ERP cache key. */
 exports.getErpCacheStatus = (0, https_1.onCall)(async (req) => {

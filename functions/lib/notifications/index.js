@@ -39,7 +39,7 @@ exports.notificationService = {
             // Find users with role
             // Assuming a 'users' collection with 'role' field
             const snapshot = await db.collection("users").where("role", "==", role).get();
-            const promises = snapshot.docs.map(doc => this.send(Object.assign(Object.assign({}, payload), { userId: doc.id })));
+            const promises = snapshot.docs.map(doc => this.send({ ...payload, userId: doc.id }));
             await Promise.all(promises);
             console.log(`Broadcast to ${role} completed. Count: ${snapshot.size}`);
         }

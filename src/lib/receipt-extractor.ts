@@ -7,6 +7,7 @@ import {
     ReceiptAnalysisResult,
 } from "@/types/purchase";
 import { validateENCF, validateNCF, validateRNCorCedula } from "@/lib/dominican-val";
+import { buildMediaContent, parseModelJson, runInteraction } from "@/lib/ai/client";
 
 const HECHO_RNC = "131947532";
 const HECHO_NAME = "HECHO SRL";
@@ -401,56 +402,23 @@ Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta:
   "summaryNotes": "Resumen breve de la compra"
 }`;
 
-    const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-        {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                contents: [
-                    {
-                        parts: [
-                            {
-                                inlineData: {
-                                    mimeType,
-                                    data: base64,
-                                },
-                            },
-                            { text: prompt },
-                        ],
-                    },
-                ],
-                generationConfig: {
-                    temperature: 0.1,
-                    maxOutputTokens: 4096,
-                    responseMimeType: "application/json",
-                },
-            }),
-        }
-    );
-
-    if (!response.ok) {
-        const errText = await response.text();
-        console.error("Gemini API error in receipt-extractor:", errText);
-        return { success: false, error: `Error del motor de IA (${response.status})` };
+    let rawText = "";
+    try {
+        rawText = await runInteraction({
+            input: [buildMediaContent(base64, mimeType), { type: "text", text: prompt }],
+            json: true,
+            thinkingLevel: "low",
+            apiKey,
+        });
+    } catch (aiError: unknown) {
+        console.error("Gemini API error in receipt-extractor:", aiError);
+        const msg = aiError instanceof Error ? aiError.message : "Error desconocido";
+        return { success: false, error: `Error del motor de IA: ${msg}` };
     }
-
-    const geminiData = await response.json();
-    const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
 
     let rawParsed: any = null;
     try {
-        const cleaned = rawText
-            .replace(/```json\n?/gi, "")
-            .replace(/```\n?/g, "")
-            .trim();
-        const firstBrace = cleaned.indexOf("{");
-        const lastBrace = cleaned.lastIndexOf("}");
-        if (firstBrace !== -1 && lastBrace !== -1) {
-            rawParsed = JSON.parse(cleaned.substring(firstBrace, lastBrace + 1));
-        } else {
-            rawParsed = JSON.parse(cleaned);
-        }
+        rawParsed = parseModelJson<any>(rawText);
     } catch (parseError) {
         console.error("Failed to parse Gemini receipt JSON:", parseError, rawText);
         rawParsed = {};

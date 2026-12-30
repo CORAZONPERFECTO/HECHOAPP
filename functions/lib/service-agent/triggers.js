@@ -63,7 +63,7 @@ exports.onEvidenceCreated = (0, firestore_1.onDocumentCreated)('orgs/{orgId}/tic
             // Update Ticket with Draft Info
             await ticketRef.update({
                 draftQuoteId: quoteRef.id,
-                serviceStatus: 'QUOTE_DRAFTED',
+                serviceStatus: 'QUOTE_DRAFTED', // Advance state immediately if AI succeeds
                 description: ticket.description ? ticket.description + "\n[AI Diagnosis]: " + aiResult.diagnosis : "[AI Diagnosis]: " + aiResult.diagnosis
             });
             // Audit Log
@@ -133,7 +133,7 @@ exports.onApprovalUpdated = (0, firestore_1.onDocumentUpdated)('orgs/{orgId}/tic
         await getDb().collection(`orgs/${orgId}/auditLogs`).add({
             ticketId,
             action: 'QUOTE_APPROVED',
-            actorId: 'ADMIN',
+            actorId: 'ADMIN', // Or context auth user if available
             details: `Quote approved in ${event.params.approvalId}`,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
         });

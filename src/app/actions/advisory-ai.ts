@@ -2,6 +2,7 @@
 
 import { AIAdvisoryAuditResult, AdvisoryMetrics } from "@/types/advisory";
 import { requireAuthToken, MANAGER_ROLES } from "@/lib/server-auth";
+import { runInteraction, parseModelJson } from "@/lib/ai/client";
 
 export async function runAIAdvisoryAuditAction(metrics: AdvisoryMetrics, idToken: string): Promise<{
     success: boolean;
@@ -12,11 +13,6 @@ export async function runAIAdvisoryAuditAction(metrics: AdvisoryMetrics, idToken
         // Las server actions son endpoints públicos: se exige un ID token de Firebase válido.
         const authz = await requireAuthToken(idToken, MANAGER_ROLES);
         if (!authz.ok) return { success: false, error: "No autorizado." };
-
-        const apiKey = process.env.GEMINI_API_KEY;
-        if (!apiKey) {
-            return { success: false, error: "GEMINI_API_KEY no configurada en el servidor" };
-        }
 
         const prompt = `Eres el Consejo Asesor Ejecutivo con IA de la empresa HECHO SRL en República Dominicana (especialistas en climatización, refrigeración comercial, mantenimiento y obras técnicas).
 Actúa como un panel de 3 asesores directivos de alto nivel:
@@ -69,38 +65,18 @@ Responde ÚNICAMENTE con un objeto JSON válido con este formato:
   ]
 }`;
 
-        const response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-            {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: {
-                        temperature: 0.2,
-                        responseMimeType: "application/json"
-                    }
-                })
-            }
-        );
+        const rawText = await runInteraction({
+            input: prompt,
+            json: true,
+            thinkingLevel: "medium",
+        });
 
-        if (!response.ok) {
-            const errText = await response.text();
-            throw new Error(`Gemini API Error (${response.status}): ${errText}`);
-        }
-
-        const data = await response.json();
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!rawText) {
-            throw new Error("No se recibió respuesta del modelo de IA");
-        }
-
-        const cleaned = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
-        const parsed = JSON.parse(cleaned) as AIAdvisoryAuditResult;
+        const parsed = parseModelJson<AIAdvisoryAuditResult>(rawText);
 
         return { success: true, data: parsed };
-    } catch (error: any) {
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "Error procesando auditoría IA";
         console.error("Error in runAIAdvisoryAuditAction:", error);
-        return { success: false, error: error.message || "Error procesando auditoría IA" };
+        return { success: false, error: message };
     }
 }

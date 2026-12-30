@@ -4,14 +4,15 @@ exports.erpNextService = exports.ERPNextService = void 0;
 // import * as functions from "firebase-functions";
 const cache_1 = require("./cache");
 class ERPNextService {
+    config;
     constructor(config) {
         // Try config arg, then process.env, then functions.config()
         // const erpConfig = functions.config().erpnext || {};
         const erpConfig = {};
         this.config = {
-            baseUrl: (config === null || config === void 0 ? void 0 : config.baseUrl) || process.env.ERPNEXT_URL || erpConfig.url || "",
-            apiKey: (config === null || config === void 0 ? void 0 : config.apiKey) || process.env.ERPNEXT_API_KEY || erpConfig.api_key || "",
-            apiSecret: (config === null || config === void 0 ? void 0 : config.apiSecret) || process.env.ERPNEXT_API_SECRET || erpConfig.api_secret || "",
+            baseUrl: config?.baseUrl || process.env.ERPNEXT_URL || erpConfig.url || "",
+            apiKey: config?.apiKey || process.env.ERPNEXT_API_KEY || erpConfig.api_key || "",
+            apiSecret: config?.apiSecret || process.env.ERPNEXT_API_SECRET || erpConfig.api_secret || "",
         };
         if (!this.config.baseUrl) {
             console.warn("ERPNextService: Missing ERPNEXT_URL in environment.");
@@ -101,13 +102,12 @@ class ERPNextService {
         }
     }
     async getItemPrice(itemCode, priceList = "Standard Selling") {
-        var _a;
         try {
             // 1. Try cache first (all Item Prices are fetched together once and cached)
             const allPrices = await (0, cache_1.getCatalog)("item_prices", this);
             const match = allPrices.find((p) => p.item_code === itemCode);
             if (match)
-                return (_a = match.price_list_rate) !== null && _a !== void 0 ? _a : 0;
+                return match.price_list_rate ?? 0;
             // 2. Cache had no match — fall back to direct ERPNext lookup
             console.warn(`Item price not in cache for "${itemCode}", fetching directly.`);
             const filters = JSON.stringify([["item_code", "=", itemCode], ["price_list", "=", priceList]]);
@@ -126,8 +126,11 @@ class ERPNextService {
     }
     /** Creates a Quotation draft in ERPNext. Returns the Quotation name (e.g. "SAL-QTN-2026-00001"). */
     async createQuotation(payload) {
-        var _a;
-        const body = Object.assign(Object.assign({}, payload), { quotation_to: (_a = payload.quotation_to) !== null && _a !== void 0 ? _a : "Customer", docstatus: 0 });
+        const body = {
+            ...payload,
+            quotation_to: payload.quotation_to ?? "Customer",
+            docstatus: 0, // always Draft
+        };
         return this.request("Quotation", "POST", body);
     }
     /** Ensures a customer exists in ERPNext. Creates it if not found. Returns the ERP customer name. */

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.dispatchJobToWorker = exports.createAndDispatchJob = void 0;
+exports.createAndDispatchJob = createAndDispatchJob;
+exports.dispatchJobToWorker = dispatchJobToWorker;
 const admin = require("firebase-admin");
 const db = admin.firestore();
 const PY_WORKER_URL = process.env.PY_WORKER_URL || "http://127.0.0.1:8000";
@@ -11,7 +12,13 @@ const PY_WORKER_TOKEN = process.env.PY_WORKER_TOKEN || "dev-token";
 async function createAndDispatchJob(orgId, jobData) {
     console.log(`Creating job ${jobData.type} for payment ${jobData.paymentId}`);
     const jobRef = db.collection(`orgs/${orgId}/jobs`).doc();
-    const newJob = Object.assign(Object.assign({}, jobData), { status: 'QUEUED', createdAt: admin.firestore.Timestamp.now(), attempts: 0, maxAttempts: 3 });
+    const newJob = {
+        ...jobData,
+        status: 'QUEUED',
+        createdAt: admin.firestore.Timestamp.now(),
+        attempts: 0,
+        maxAttempts: 3
+    };
     await jobRef.set(newJob);
     // NON-BLOCKING Dispatch
     // We don't await the result of the dispatch to keep the trigger fast.
@@ -21,7 +28,6 @@ async function createAndDispatchJob(orgId, jobData) {
     });
     return jobRef.id;
 }
-exports.createAndDispatchJob = createAndDispatchJob;
 /**
  * Sends the HTTP request to the Python Worker
  */
@@ -53,5 +59,4 @@ async function dispatchJobToWorker(orgId, jobId) {
         throw error;
     }
 }
-exports.dispatchJobToWorker = dispatchJobToWorker;
 //# sourceMappingURL=manager.js.map

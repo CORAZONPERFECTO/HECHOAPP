@@ -21,7 +21,6 @@ function toUsd(amount, currency) {
 // to ERPNext as a Quotation draft.
 // ---------------------------------------------------------------------------
 exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
-    var _a;
     await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { quoteId } = req.data;
     if (!quoteId)
@@ -41,21 +40,18 @@ exports.syncQuoteToErp = (0, https_1.onCall)(async (req) => {
         // 2. Map Firestore InvoiceItems -> ERPNext Quotation items
         const today = new Date().toISOString().split("T")[0];
         let validTill = today;
-        if ((_a = quote.validUntil) === null || _a === void 0 ? void 0 : _a.seconds) {
+        if (quote.validUntil?.seconds) {
             validTill = new Date(quote.validUntil.seconds * 1000).toISOString().split("T")[0];
         }
         const currency = quote.currency || "DOP";
-        const erpItems = (quote.items || []).map((item) => {
-            var _a, _b, _c, _d;
-            return ({
-                item_code: item.itemCode || "Servicio Tecnico",
-                item_name: item.description,
-                qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, currency),
-                description: item.description,
-                uom: item.uom || "Unit",
-            });
-        });
+        const erpItems = (quote.items || []).map((item) => ({
+            item_code: item.itemCode || "Servicio Tecnico",
+            item_name: item.description,
+            qty: item.quantity ?? item.qty ?? 1,
+            rate: toUsd(item.unitPrice ?? item.rate ?? 0, currency),
+            description: item.description,
+            uom: item.uom || "Unit",
+        }));
         if (erpItems.length === 0) {
             throw new https_1.HttpsError("failed-precondition", "La cotización no tiene ítems.");
         }
@@ -110,17 +106,14 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
         });
         // 2. Map items (always in USD for ERPNext)
         const currency = quote.currency || "DOP";
-        const erpItems = (quote.items || []).map((item) => {
-            var _a, _b, _c, _d;
-            return ({
-                item_code: item.itemCode || "Servicio Tecnico",
-                item_name: item.description,
-                qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, currency),
-                description: item.description,
-                uom: item.uom || "Unit",
-            });
-        });
+        const erpItems = (quote.items || []).map((item) => ({
+            item_code: item.itemCode || "Servicio Tecnico",
+            item_name: item.description,
+            qty: item.quantity ?? item.qty ?? 1,
+            rate: toUsd(item.unitPrice ?? item.rate ?? 0, currency),
+            description: item.description,
+            uom: item.uom || "Unit",
+        }));
         // 3. Create Sales Invoice in ERPNext (Draft, always in USD)
         const invoice = await service_1.erpNextService.createSalesInvoice({
             customer: erpCustomer,
@@ -137,7 +130,7 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
             clientId: quote.clientId,
             clientName: quote.clientName,
             clientRnc: quote.clientRnc || null,
-            number: invoice.name,
+            number: invoice.name, // Use ERPNext invoice name as number
             items: quote.items,
             subtotal: quote.subtotal,
             taxTotal: quote.taxTotal,
@@ -178,7 +171,6 @@ exports.convertQuoteToInvoiceErp = (0, https_1.onCall)(async (req) => {
 // For manually-created Firestore invoices that need to be pushed to ERPNext.
 // ---------------------------------------------------------------------------
 exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
-    var _a;
     await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);
     const { invoiceId } = req.data;
     if (!invoiceId)
@@ -193,7 +185,7 @@ exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
     }
     try {
         const today = new Date().toISOString().split("T")[0];
-        const dueDate = ((_a = invoice.dueDate) === null || _a === void 0 ? void 0 : _a.seconds)
+        const dueDate = invoice.dueDate?.seconds
             ? new Date(invoice.dueDate.seconds * 1000).toISOString().split("T")[0]
             : today;
         const erpCustomer = await service_1.erpNextService.ensureCustomer({
@@ -201,17 +193,14 @@ exports.syncInvoiceToErp = (0, https_1.onCall)(async (req) => {
             rnc: invoice.clientRnc,
         });
         const invCurrency = invoice.currency || "DOP";
-        const erpItems = (invoice.items || []).map((item) => {
-            var _a, _b, _c, _d;
-            return ({
-                item_code: item.itemCode || "Servicio Tecnico",
-                item_name: item.description,
-                qty: (_b = (_a = item.quantity) !== null && _a !== void 0 ? _a : item.qty) !== null && _b !== void 0 ? _b : 1,
-                rate: toUsd((_d = (_c = item.unitPrice) !== null && _c !== void 0 ? _c : item.rate) !== null && _d !== void 0 ? _d : 0, invCurrency),
-                description: item.description,
-                uom: item.uom || "Unit",
-            });
-        });
+        const erpItems = (invoice.items || []).map((item) => ({
+            item_code: item.itemCode || "Servicio Tecnico",
+            item_name: item.description,
+            qty: item.quantity ?? item.qty ?? 1,
+            rate: toUsd(item.unitPrice ?? item.rate ?? 0, invCurrency),
+            description: item.description,
+            uom: item.uom || "Unit",
+        }));
         const erpInvoice = await service_1.erpNextService.createSalesInvoice({
             customer: erpCustomer,
             posting_date: today,

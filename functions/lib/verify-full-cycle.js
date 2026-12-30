@@ -21,10 +21,10 @@ async function verifyCycle() {
             // 2. Create if not exists
             console.log(`2️⃣ Creando cliente '${testCustomerName}'...`);
             const payload = {
-                name: testCustomerName,
+                name: testCustomerName, // This limits the ID in some setups, but 'customer_name' is the mandatory one usually
                 customer_name: testCustomerName,
                 customer_type: "Individual",
-                customer_group: "Commercial",
+                customer_group: "Commercial", // Standard group usually available
                 territory: "All Territories" // Standard territory
             };
             // Note: Adapting payload to likely defaults if specific ones fail

@@ -29,7 +29,7 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
             // Create a temporary/new client
             const newClientRef = await clientsRef.add({
                 nombreComercial: data.nombreCliente,
-                tipoCliente: "RESIDENCIAL",
+                tipoCliente: "RESIDENCIAL", // Default
                 personaContacto: data.nombreCliente,
                 telefonoContacto: data.numeroContacto,
                 emailContacto: "",
@@ -50,10 +50,10 @@ exports.createTicketFromChannel = (0, https_1.onCall)(async (request) => {
             descripcion: data.mensajeInicial,
             prioridad: "MEDIA",
             estado: "ABIERTO",
-            tipoServicio: "MANTENIMIENTO",
+            tipoServicio: "MANTENIMIENTO", // Default
             origen: data.channel,
             clientId,
-            locationId: "PENDING",
+            locationId: "PENDING", // Needs triage
             creadoPorId: caller.uid,
             canalContactoDetalle: data.numeroContacto,
             externalConversationId: data.externalId,
@@ -91,7 +91,7 @@ exports.createTicket = (0, https_1.onCall)(async (request) => {
             prioridad: data.prioridad,
             estado: "ABIERTO",
             tipoServicio: data.tipoServicio,
-            origen: "LLAMADA",
+            origen: "LLAMADA", // Default for internal creation
             clientId: data.clientId,
             locationId: data.locationId,
             equipmentId: data.equipmentId,

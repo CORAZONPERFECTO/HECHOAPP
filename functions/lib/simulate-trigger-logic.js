@@ -71,7 +71,7 @@ async function simulateTrigger() {
                     uom: "Unit"
                 }
             ],
-            docstatus: 0,
+            docstatus: 0, // Draft
             po_no: mockTicket.codigo,
             remarks: `Generated from HECHOAPP Ticket ${mockTicket.id} (Simulation)`
         };

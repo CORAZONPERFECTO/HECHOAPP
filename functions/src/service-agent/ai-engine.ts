@@ -1,15 +1,8 @@
-import { VertexAI, GenerativeModel } from '@google-cloud/vertexai';
+import { GoogleGenAI } from "@google/genai";
 
-// Initialize Vertex AI
-// Note: Cloud Functions run with default service account application credentials.
-// Project ID and Location should be inferred or set via env vars.
-const PROJECT_ID = process.env.GCP_PROJECT_ID || 'hecho-srl-free'; // Fallback to known project ID if env missing
-const LOCATION = process.env.GCP_LOCATION || 'us-central1';
-
-const vertexAI = new VertexAI({ project: PROJECT_ID, location: LOCATION });
-
-// Model configuration
-const MODEL_NAME = 'gemini-2.0-flash-exp'; // Using the fast/experimental model for quotes
+const PROJECT_ID = process.env.GCP_PROJECT_ID || "hecho-srl-free";
+const LOCATION = process.env.GCP_LOCATION || "us-central1";
+const MODEL_NAME = process.env.GEMINI_MODEL_DEFAULT || "gemini-helium";
 
 export interface AIQuoteRecommendation {
     diagnosis: string;
@@ -20,26 +13,37 @@ export interface AIQuoteRecommendation {
     reasoning: string;
 }
 
-export async function analyzeEvidenceAndDraftQuote(imageUrl: string, ticketContext?: any): Promise<AIQuoteRecommendation> {
-    try {
-        const model: GenerativeModel = vertexAI.getGenerativeModel({
-            model: MODEL_NAME,
-            generationConfig: {
-                maxOutputTokens: 1024,
-                temperature: 0.2, // Low temp for factual/structured output
-                responseMimeType: "application/json"
-            }
-        });
+function getClient(): { ai: GoogleGenAI; isVertex: boolean } {
+    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+    if (apiKey) {
+        return { ai: new GoogleGenAI({ apiKey }), isVertex: false };
+    }
+    return {
+        ai: new GoogleGenAI({ vertexai: true, project: PROJECT_ID, location: LOCATION }),
+        isVertex: true,
+    };
+}
 
-        // Prompt Engineering
+function extractJsonObject(raw: string): string {
+    const cleaned = raw.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    return start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+}
+
+export async function analyzeEvidenceAndDraftQuote(
+    imageUrl: string,
+    ticketContext?: any
+): Promise<AIQuoteRecommendation> {
+    try {
         const prompt = `
-        You are an HVAC Expert Technician Agent. 
+        You are an HVAC Expert Technician Agent.
         Analyze the provided image (evidence of a failure).
-        
+
         Context:
-        Ticket Description: ${ticketContext?.description || 'No description provided'}
-        Ticket Title: ${ticketContext?.title || 'Service Ticket'}
-        
+        Ticket Description: ${ticketContext?.description || "No description provided"}
+        Ticket Title: ${ticketContext?.title || "Service Ticket"}
+
         Task:
         1. Identify the HVAC component / failure visible in the image.
         2. Propose a repair quote including necessary parts and labor.
@@ -53,7 +57,7 @@ export async function analyzeEvidenceAndDraftQuote(imageUrl: string, ticketConte
         - Gas Leak Repair + Refill: 4500-8000
         - Maintenance (Cleaning): 2500-4000
         - Labor (Generic): 2000-5000 depending on complexity
-        
+
         Output JSON Schema:
         {
             "diagnosis": "Short summary of what is wrong",
@@ -67,59 +71,70 @@ export async function analyzeEvidenceAndDraftQuote(imageUrl: string, ticketConte
         }
         `;
 
-        const imagePart = {
-            fileData: {
-                mimeType: 'image/jpeg', // Assumption, typically standardized. Or pass mime type.
-                fileUri: imageUrl // NOTE: Vertex AI needs Google Cloud Storage URI (gs://) or Base64. Public URLs might not work directly unless using newer Gemini features or downloading first.
-                // IF imageUrl is https://firebasestorage..., Gemini might NOT reach it directly if not strictly public or authorized.
-                // RECOMMENDED: Pass 'gs://' URI if available in Firestore evidence metadata.
+        const { ai, isVertex } = getClient();
+        let responseText = "";
+
+        if (!isVertex) {
+            const input: Array<
+                { type: "text"; text: string } | { type: "image"; uri: string; mime_type: string }
+            > = [{ type: "text", text: prompt }];
+
+            if (imageUrl) {
+                input.push({
+                    type: "image",
+                    uri: imageUrl,
+                    mime_type: "image/jpeg",
+                });
             }
-        };
 
-        // Handling the Image URL issue:
-        // If the URL is an HTTP URL, we might need to fetch it and convert to base64 OR use the GS URI.
-        // For this implementation, let's assume we receive the 'gs://' path or we fetch and buffer.
-        // Since Evidence doc usually has 'storagePath' (e.g. orgs/.../image.jpg), we can construct gs:// bucket path.
-        // Let's modify the function signature or logic to handle GS URI if possible.
+            const interaction = await ai.interactions.create({
+                model: MODEL_NAME,
+                input,
+                store: false,
+                generation_config: { thinking_level: "low" },
+                response_format: {
+                    type: "text",
+                    mime_type: "application/json",
+                },
+            });
 
-        // For 'gemini-2.0-flash', it supports passing images as base64.
+            responseText = interaction.output_text || "";
+        } else {
+            const parts: Array<{ text: string } | { fileData: { mimeType: string; fileUri: string } }> = [
+                { text: prompt },
+            ];
+            if (imageUrl) {
+                parts.push({
+                    fileData: {
+                        mimeType: "image/jpeg",
+                        fileUri: imageUrl,
+                    },
+                });
+            }
 
-        // Let's try sending text-only first if no image buffer logic is added, BUT the point is Vision.
-        // Plan: If 'gs://' format, pass strict URI. If https, we might fail.
-        // Let's assume we have the GS URI.
+            const result = await ai.models.generateContent({
+                model: MODEL_NAME,
+                contents: [{ role: "user", parts }],
+                config: {
+                    responseMimeType: "application/json",
+                },
+            });
 
-        const req = {
-            contents: [{
-                role: 'user',
-                parts: [
-                    { text: prompt },
-                    imagePart
-                ]
-            }]
-        };
-
-        // Note: For now, I will implement a simpler version that assumes we can download the image 
-        // OR that we pass text description if everything else fails.
-        // However, correctly, let's assume I will construct the GS URI in the caller and pass it here.
-        // The structure above expects a 'fileUri' for GCS files.
-
-        const result = await model.generateContent(req);
-        const responseText = result.response.candidates?.[0]?.content?.parts?.[0]?.text;
+            responseText = result.text || "";
+        }
 
         if (!responseText) throw new Error("No response from AI");
 
-        return JSON.parse(responseText) as AIQuoteRecommendation;
-
+        return JSON.parse(extractJsonObject(responseText)) as AIQuoteRecommendation;
     } catch (error) {
         console.error("AI Quote Generation Error:", error);
-        // Fallback or rethrow
         return {
             diagnosis: "AI Diagnosis Failed",
             parts: [],
             laborCost: 0,
             recommendedTotal: 0,
             confidence: 0,
-            reasoning: "Error interacting with Vertex AI"
+            reasoning: "Error interacting with Gemini AI",
         };
     }
 }

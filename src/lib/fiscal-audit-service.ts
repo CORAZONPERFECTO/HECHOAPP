@@ -1,9 +1,8 @@
-import { collection, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
 import { Purchase, ReceiptAnalysisResult } from "@/types/purchase";
 import { DgiiQrParseResult, parseDgiiQrPayload } from "@/components/finance/dgii-qr-scanner";
 import { addOperationalCost } from "@/lib/costs-service";
 import { inferFiscalDocumentKind } from "@/lib/receipt-extractor";
+import { authFetch } from "@/lib/api-client";
 
 export interface DuplicateCheckResult {
     isDuplicate: boolean;
@@ -12,31 +11,10 @@ export interface DuplicateCheckResult {
     message?: string;
 }
 
-function normalizeCode(val?: string | null): string {
-    return (val || "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase().trim();
-}
-
-function normalizeRnc(val?: string | null): string {
-    return (val || "").replace(/[^0-9]/g, "").trim();
-}
-
-function toIsoDateOnly(dateVal: any): string {
-    if (!dateVal) return "";
-    try {
-        if (typeof dateVal === "string" && /^\d{4}-\d{2}-\d{2}/.test(dateVal)) {
-            return dateVal.slice(0, 10);
-        }
-        const d = dateVal.toDate ? dateVal.toDate() : new Date(dateVal);
-        if (isNaN(d.getTime())) return "";
-        return d.toISOString().slice(0, 10);
-    } catch {
-        return "";
-    }
-}
-
 /**
  * 1. Detección de Comprobantes Duplicados (Anti-Doble Registro Fiscal)
- * Verifica si un NCF/e-NCF o una combinación exacta de RNC + Fecha + Monto ya existe en Firestore.
+ * Verifica vía API de servidor (Admin SDK) si un NCF/e-NCF o una combinación exacta
+ * de RNC + Fecha + Monto ya existe en Firestore, sin requerir lectura global de `purchases`.
  */
 export async function checkDuplicatePurchase(params: {
     ncf?: string;
@@ -47,66 +25,30 @@ export async function checkDuplicatePurchase(params: {
     excludePurchaseId?: string;
 }): Promise<DuplicateCheckResult> {
     try {
-        const cleanENcf = normalizeCode(params.eNcf);
-        const cleanNcf = normalizeCode(params.ncf);
-        const targetNcf = cleanENcf || cleanNcf;
-        const cleanRnc = normalizeRnc(params.rnc);
-        const targetDate = toIsoDateOnly(params.date);
-        const targetTotal = Number(params.total || 0);
+        const res = await authFetch("/api/purchases/check-duplicate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                ncf: params.ncf,
+                eNcf: params.eNcf,
+                rnc: params.rnc,
+                date: params.date instanceof Date ? params.date.toISOString() : params.date,
+                total: params.total,
+                excludePurchaseId: params.excludePurchaseId,
+            }),
+        });
 
-        const snap = await getDocs(collection(db, "purchases"));
-        const allPurchases = snap.docs
-            .map(d => ({ id: d.id, ...d.data() } as Purchase))
-            .filter(p => !params.excludePurchaseId || p.id !== params.excludePurchaseId);
-
-        // Prioridad 1: Coincidencia exacta por NCF / e-NCF
-        if (targetNcf && targetNcf.length >= 9) {
-            const matchedByNcf = allPurchases.find(p => {
-                const existingCode = normalizeCode(p.eNcf || p.ncf || p.dgiiData?.eNcf || p.dgiiData?.ncf);
-                if (!existingCode || existingCode !== targetNcf) return false;
-                // Si ambos tienen RNC, verificar que coincidan (o si es e-NCF único)
-                const existingRnc = normalizeRnc(p.rnc || p.dgiiData?.rncEmisor);
-                if (cleanRnc && existingRnc && cleanRnc !== existingRnc) return false;
-                return true;
-            });
-
-            if (matchedByNcf) {
-                const locationLabel = matchedByNcf.ticketNumber
-                    ? `Ticket #${matchedByNcf.ticketNumber}`
-                    : "Operación Central (Gastos)";
-                return {
-                    isDuplicate: true,
-                    matchType: "NCF",
-                    existingPurchase: matchedByNcf,
-                    message: `DUPLICADO DETECTADO: El comprobante ${targetNcf} de "${matchedByNcf.providerName}" por RD$ ${(matchedByNcf.total || 0).toLocaleString()} ya fue registrado en ${locationLabel}.`
-                };
-            }
+        if (!res.ok) {
+            return { isDuplicate: false };
         }
 
-        // Prioridad 2: Coincidencia por RNC + Fecha + Monto Total (para recibos sin NCF o con OCR parcial)
-        if (cleanRnc.length >= 9 && targetDate && targetTotal > 0) {
-            const matchedByCombo = allPurchases.find(p => {
-                const existingRnc = normalizeRnc(p.rnc || p.dgiiData?.rncEmisor);
-                const existingDate = toIsoDateOnly(p.date || p.createdAt);
-                const existingTotal = Number(p.total || 0);
-                return (
-                    existingRnc === cleanRnc &&
-                    existingDate === targetDate &&
-                    Math.abs(existingTotal - targetTotal) <= 1.0
-                );
-            });
-
-            if (matchedByCombo) {
-                const locationLabel = matchedByCombo.ticketNumber
-                    ? `Ticket #${matchedByCombo.ticketNumber}`
-                    : "Operación Central (Gastos)";
-                return {
-                    isDuplicate: true,
-                    matchType: "RNC_DATE_TOTAL",
-                    existingPurchase: matchedByCombo,
-                    message: `POSIBLE DUPLICADO: Ya existe una compra con el mismo RNC (${cleanRnc}), misma fecha (${targetDate}) y mismo monto (RD$ ${targetTotal.toLocaleString()}) en ${locationLabel}.`
-                };
-            }
+        const data = await res.json();
+        if (data?.isDuplicate) {
+            return {
+                isDuplicate: true,
+                matchType: data.matchType,
+                message: data.message,
+            };
         }
 
         return { isDuplicate: false };

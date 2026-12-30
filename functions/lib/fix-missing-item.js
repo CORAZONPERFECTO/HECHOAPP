@@ -24,9 +24,9 @@ async function createServiceItem() {
         const payloads = {
             item_code: itemCode,
             item_name: "Servicio Técnico General",
-            item_group: "Services",
+            item_group: "Services", // Standard group
             stock_uom: "Unit",
-            is_stock_item: 0,
+            is_stock_item: 0, // Service, not stock
             include_item_in_manufacturing: 0,
             is_sales_item: 1,
             is_purchase_item: 0,

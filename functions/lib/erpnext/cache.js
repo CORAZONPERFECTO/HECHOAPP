@@ -1,6 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getCacheStatus = exports.invalidateCache = exports.getCatalog = void 0;
+exports.getCatalog = getCatalog;
+exports.invalidateCache = invalidateCache;
+exports.getCacheStatus = getCacheStatus;
 const admin = require("firebase-admin");
 // ---------------------------------------------------------------------------
 // ERPNext Catalog Cache
@@ -18,10 +20,10 @@ const admin = require("firebase-admin");
 const getDb = () => admin.firestore();
 // TTL per key type (in milliseconds)
 const TTL_MS = {
-    items: 6 * 60 * 60 * 1000,
-    item_prices: 6 * 60 * 60 * 1000,
-    territories: 24 * 60 * 60 * 1000,
-    customer_groups: 24 * 60 * 60 * 1000,
+    items: 6 * 60 * 60 * 1000, // 6 hours
+    item_prices: 6 * 60 * 60 * 1000, // 6 hours
+    territories: 24 * 60 * 60 * 1000, // 24 hours
+    customer_groups: 24 * 60 * 60 * 1000, // 24 hours
     payment_terms: 24 * 60 * 60 * 1000, // 24 hours
 };
 // ERPNext endpoints for each cache key
@@ -78,7 +80,6 @@ async function getCatalog(key, erpService) {
     writeCache(key, freshData).catch((err) => console.error(`Failed to write cache for "${key}":`, err));
     return freshData;
 }
-exports.getCatalog = getCatalog;
 /**
  * Force-refreshes a specific cache key (or all keys if omitted).
  * Useful to call from an admin endpoint or after updating ERP catalog data.
@@ -97,7 +98,6 @@ async function invalidateCache(key) {
         console.log(`Cache INVALIDATED: all ${snapshot.size} keys`);
     }
 }
-exports.invalidateCache = invalidateCache;
 /**
  * Returns cache status for all known keys — useful for an admin dashboard.
  */
@@ -122,5 +122,4 @@ async function getCacheStatus() {
     }
     return result;
 }
-exports.getCacheStatus = getCacheStatus;
 //# sourceMappingURL=cache.js.map
