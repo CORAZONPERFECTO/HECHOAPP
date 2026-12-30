@@ -4,13 +4,18 @@ exports.onWhatsappInboxCreated = void 0;
 const firestore_1 = require("firebase-functions/v2/firestore");
 const params_1 = require("firebase-functions/params");
 const admin = require("firebase-admin");
-const meta_client_1 = require("./meta-client");
-const inbox_1 = require("./inbox");
-const directory_1 = require("./directory");
+const ai_orchestrator_1 = require("./ai-orchestrator");
 const context_service_1 = require("./context-service");
+const conversation_engine_1 = require("./conversation-engine");
+const cost_guard_1 = require("./cost-guard");
+const directory_1 = require("./directory");
+const inbox_1 = require("./inbox");
+const meta_client_1 = require("./meta-client");
 const replies_1 = require("./replies");
+const session_store_1 = require("./session-store");
 const whatsappAccessToken = (0, params_1.defineSecret)("WHATSAPP_ACCESS_TOKEN");
 const whatsappPhoneNumberId = (0, params_1.defineSecret)("WHATSAPP_PHONE_NUMBER_ID");
+const geminiApiKey = (0, params_1.defineSecret)("GEMINI_API_KEY");
 const whatsappOpsEnabled = (0, params_1.defineString)("WHATSAPP_OPS_ENABLED", { default: "true" });
 async function dispatchOutboundReply(config, to, reply) {
     if (reply.kind === "list") {
@@ -30,16 +35,17 @@ async function dispatchOutboundReply(config, to, reply) {
 /**
  * Asynchronous processor triggered whenever a unique message enters `whatsapp_inbox/{wamid}`.
  *
- * Phase 2 Flow:
- * 1. Check kill switch `WHATSAPP_OPS_ENABLED`.
+ * Phase 3 Flow:
+ * 1. Check emergency kill switch `WHATSAPP_OPS_ENABLED`.
  * 2. Identify & authorize collaborator by E.164 phone (`whatsapp_phone_index` + fallback).
  * 3. Reject unknown/inactive/non-staff phones safely without leaking any company data.
- * 4. Query authorized tickets/projects (with villa/client search) and respond via Interactive Lists/Buttons.
+ * 4. Run Phase 3 conversational engine (deterministic commands at $0 AI cost, Gemini 3.5 Flash-Lite
+ *    extraction with budget guard & ledger, multi-ticket isolated drafts, and human confirmation).
  */
 exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
     document: `${inbox_1.WHATSAPP_INBOX_COLLECTION}/{wamid}`,
-    secrets: [whatsappAccessToken, whatsappPhoneNumberId],
-    timeoutSeconds: 30,
+    secrets: [whatsappAccessToken, whatsappPhoneNumberId, geminiApiKey],
+    timeoutSeconds: 60,
     memory: "256MiB",
 }, async (event) => {
     const snap = event.data;
@@ -62,7 +68,7 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
     const startedAtMs = Date.now();
     await snap.ref.update({
         status: "PROCESSING",
-        phase: "PHASE_2_IDENTITY_CONTEXT",
+        phase: "PHASE_3_AI_CONVERSATION",
     });
     try {
         const metaConfig = {
@@ -100,80 +106,17 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
             role: collaborator.role,
             source: resolution.source,
         });
-        // 2. Resolve Phase 2 intent & authorized operational context
-        const contextStore = (0, context_service_1.createFirestoreContextStore)(db);
-        const intent = (0, replies_1.parsePhase2Intent)(data);
-        let reply;
-        if (intent.type === "HELP") {
-            reply = (0, replies_1.buildHelpReply)(collaborator);
-        }
-        else if (intent.type === "LIST_PROJECTS") {
-            const projects = await (0, context_service_1.getAuthorizedProjects)(contextStore, collaborator);
-            reply = (0, replies_1.buildProjectListReply)(collaborator, projects);
-            await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "CONTEXT_VIEWED", {
-                wamid,
-                uid: collaborator.uid,
-                view: "PROJECTS",
-                count: projects.length,
-            });
-        }
-        else if (intent.type === "SELECT_TICKET") {
-            const detail = await (0, context_service_1.getAuthorizedTicketDetail)(contextStore, collaborator, intent.ticketId);
-            if (!detail.allowed) {
-                await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "ACCESS_DENIED", {
-                    wamid,
-                    uid: collaborator.uid,
-                    ticketId: intent.ticketId,
-                });
-                reply = {
-                    kind: "buttons",
-                    body: "🔒 No tienes permisos para consultar esa orden.",
-                    buttons: [{ id: "menu_tickets", title: "Ver mis órdenes" }],
-                    footer: "HECHO App • Seguridad",
-                };
-            }
-            else if (!detail.ticket) {
-                reply = {
-                    kind: "buttons",
-                    body: "⚠️ No encontré esa orden. Puede haber sido cerrada o eliminada.",
-                    buttons: [{ id: "menu_tickets", title: "Ver órdenes" }],
-                    footer: "HECHO App",
-                };
-            }
-            else {
-                reply = (0, replies_1.buildTicketDetailReply)(collaborator, detail.ticket);
-                await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "CONTEXT_VIEWED", {
-                    wamid,
-                    uid: collaborator.uid,
-                    view: "TICKET_DETAIL",
-                    ticketId: detail.ticket.id,
-                    ticketNumber: detail.ticket.ticketNumber,
-                });
-            }
-        }
-        else if (intent.type === "SEARCH_TICKETS") {
-            const tickets = await (0, context_service_1.getAuthorizedTickets)(contextStore, collaborator, intent.query);
-            reply = (0, replies_1.buildTicketListReply)(collaborator, tickets, intent.query);
-            await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "CONTEXT_VIEWED", {
-                wamid,
-                uid: collaborator.uid,
-                view: "SEARCH_TICKETS",
-                query: intent.query,
-                count: tickets.length,
-            });
-        }
-        else {
-            const tickets = await (0, context_service_1.getAuthorizedTickets)(contextStore, collaborator);
-            reply = (0, replies_1.buildTicketListReply)(collaborator, tickets);
-            await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "CONTEXT_VIEWED", {
-                wamid,
-                uid: collaborator.uid,
-                view: "LIST_TICKETS",
-                count: tickets.length,
-            });
-        }
+        // 2. Run Phase 3 conversational orchestration (RBAC + multi-ticket sessions + Gemini + budget guard)
+        const resolvedGeminiKey = geminiApiKey.value() || process.env.GEMINI_API_KEY || "";
+        const turnResult = await (0, conversation_engine_1.processCollaboratorTurn)({
+            contextStore: (0, context_service_1.createFirestoreContextStore)(db),
+            sessionStore: (0, session_store_1.createFirestoreSessionStore)(db),
+            costStore: (0, cost_guard_1.createFirestoreCostStore)(db),
+            aiRunner: (0, ai_orchestrator_1.createGeminiModelRunner)(resolvedGeminiKey),
+            logEvent: (evt, details) => (0, inbox_1.logWhatsappOpsEvent)(inboxStore, evt, details),
+        }, collaborator, data, wamid);
         // 3. Send interactive WhatsApp reply
-        const sendResult = await dispatchOutboundReply(metaConfig, data.from, reply);
+        const sendResult = await dispatchOutboundReply(metaConfig, data.from, turnResult.reply);
         if (!sendResult.ok) {
             throw new Error(sendResult.error || "Meta Cloud API send failed");
         }
@@ -188,8 +131,8 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
             wamid,
             uid: collaborator.uid,
             role: collaborator.role,
-            intent: intent.type,
-            replyKind: reply.kind,
+            intent: turnResult.intentType,
+            replyKind: turnResult.reply.kind,
             replyMetaMessageId: sendResult.messageId || null,
             latencyMs: Date.now() - startedAtMs,
         });

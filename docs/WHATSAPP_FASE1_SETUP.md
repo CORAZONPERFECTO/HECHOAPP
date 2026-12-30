@@ -26,11 +26,12 @@ firebase functions:secrets:set WHATSAPP_VERIFY_TOKEN
 firebase functions:secrets:set WHATSAPP_APP_SECRET
 firebase functions:secrets:set WHATSAPP_ACCESS_TOKEN
 firebase functions:secrets:set WHATSAPP_PHONE_NUMBER_ID
+firebase functions:secrets:set GEMINI_API_KEY
 ```
 
 ---
 
-## 3. Desplegar únicamente las funciones de WhatsApp Ops (Fases 1 y 2)
+## 3. Desplegar únicamente las funciones de WhatsApp Ops (Fases 1, 2 y 3)
 
 Cuando autorices el despliegue de prueba, despliega **solo** estas funciones nuevas (no toca el resto de tus Cloud Functions):
 
@@ -54,26 +55,33 @@ Al terminar, la terminal te mostrará la URL pública de **`whatsappOpsWebhook`*
 
 ---
 
-## 5. Prueba en vivo (Fases 1 y 2)
+## 5. Prueba en vivo (Fases 1, 2 y 3)
 
 1. Verifica que tu usuario en Firestore (`users/{uid}`) tenga tu número de WhatsApp en el campo `telefono` y `activo: true`.
-2. Desde tu WhatsApp (agregado en la lista de prueba de Meta), envía `hola` al número de prueba oficial.
-3. En pocos segundos deberías recibir:
-   - Saludo personalizado con tu nombre y rol verificado.
-   - Una **Lista Interactiva** con tus órdenes activas (`TK-...` + cliente/villa).
-   - Al tocar una orden, recibirás su ficha resumida (sin datos financieros si eres técnico).
+2. Desde tu WhatsApp (agregado en la lista de prueba de Meta), envía `hola` al número de prueba oficial:
+   - Recibirás saludo personalizado con tu nombre y rol verificado, más una **Lista Interactiva** con tus órdenes activas (`TK-...` + cliente/villa).
+   - Al tocar una orden verás su ficha resumida con el botón **Reportar avance**.
    - Si eres Admin/Gerente, prueba escribir **`buscar Villa`** o **`buscar <nombre de cliente>`**.
-4. Si escribes desde un número no registrado en `users`, debe responder con rechazo seguro y registrar `UNAUTHORIZED_PHONE` en `whatsapp_ops_logs`.
+3. **Prueba conversacional (Fase 3):**
+   - Envía un reporte natural, por ejemplo: `"Estoy en el apartamento B301. El aire tiene un liqueo de agua. Encontré el drenaje obstruido, lo limpié y ahora está funcionando correctamente"`.
+   - El asistente identificará la orden (o te pedirá elegir si hay más de una), extraerá los campos con `gemini-3.5-flash-lite` y preguntará **únicamente los datos faltantes**.
+   - Prueba tocar **Pausar borrador**, iniciar otro reporte en otra orden, y luego escribir **`borradores`** para retomar el primero sin mezclar datos.
+   - Al completar todos los datos, revisa el resumen y toca **Confirmar** (el borrador quedará en estado `READY_FOR_WRITE` dentro de `whatsapp_sessions/{uid}/drafts/{draftKey}`, sin modificar aún `tickets` hasta Fase 4).
+4. **Control de presupuesto IA (opcional en Firestore):**
+   - Por defecto: tope mensual `$25 USD`, tope diario por colaborador `$1.50 USD`, alertas al `70%` y `90%`.
+   - Puedes ajustar estos límites en cualquier momento en el documento `ai_budget_config/whatsapp_ops` (`aiEnabled`, `monthlyCapUsd`, `dailyUserCapUsd`, `alertThresholds`).
 5. En **Firebase Console → Firestore**, verifica:
-   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"`, `collaboratorUid` y `replyMetaMessageId`.
-   - `whatsapp_phone_index/{e164}` poblado automáticamente.
-   - `whatsapp_ops_logs` con `MESSAGE_QUEUED`, `COLLABORATOR_IDENTIFIED`, `CONTEXT_VIEWED` y `MESSAGE_PROCESSED`.
+   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"`, `phase: "PHASE_3_AI_CONVERSATION"`.
+   - `whatsapp_sessions/{uid}` y `whatsapp_sessions/{uid}/drafts/{draftKey}`.
+   - `ai_usage_ledger` y `ai_budget_usage` con tokens y coste estimado por llamada.
+   - `whatsapp_ops_logs` con auditoría completa.
 
 ---
 
 ## 6. Apagado de emergencia y Reversión (Rollback)
 
-- **Pausa inmediata (sin borrar funciones):** configurar `WHATSAPP_OPS_ENABLED=false` y redesplegar `onWhatsappInboxCreated` (el webhook sigue devolviendo `200 OK` a Meta pero no procesa ni responde mensajes).
+- **Pausa inmediata solo de la IA (dejando Fase 2 activa):** establecer `aiEnabled: false` en `ai_budget_config/whatsapp_ops`.
+- **Pausa total de WhatsApp Ops:** configurar `WHATSAPP_OPS_ENABLED=false` y redesplegar `onWhatsappInboxCreated` (el webhook sigue devolviendo `200 OK` a Meta pero no procesa mensajes).
 - **Reversión total en Firebase:**
   ```bash
   firebase functions:delete whatsappOpsWebhook onWhatsappInboxCreated onUserPhoneSync

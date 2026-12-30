@@ -1,5 +1,5 @@
 /**
- * Types for HECHOAPP WhatsApp Business Platform (Meta Cloud API v22.0) — Phases 1 & 2.
+ * Types for HECHOAPP WhatsApp Business Platform (Meta Cloud API v22.0) — Phases 1, 2 & 3.
  */
 
 export type WhatsappInboxStatus = "QUEUED" | "PROCESSING" | "PROCESSED" | "IGNORED" | "FAILED";
@@ -43,7 +43,10 @@ export interface WhatsappInboxDocument {
     mediaMimeType: string | null;
     timestampEpochSec: number | null;
     status: WhatsappInboxStatus;
-    phase: "PHASE_1_CONNECTIVITY" | "PHASE_2_IDENTITY_CONTEXT";
+    phase:
+        | "PHASE_1_CONNECTIVITY"
+        | "PHASE_2_IDENTITY_CONTEXT"
+        | "PHASE_3_AI_CONVERSATION";
     collaboratorUid?: string | null;
     collaboratorRole?: string | null;
     receivedAt: FirebaseFirestore.FieldValue | FirebaseFirestore.Timestamp;
@@ -65,7 +68,16 @@ export type WhatsappOpsEventType =
     | "COLLABORATOR_IDENTIFIED"
     | "CONTEXT_VIEWED"
     | "ACCESS_DENIED"
-    | "PHONE_INDEX_SYNCED";
+    | "PHONE_INDEX_SYNCED"
+    | "AI_EXTRACTION_COMPLETED"
+    | "AI_BUDGET_ALERT"
+    | "AI_BUDGET_EXCEEDED"
+    | "DRAFT_CREATED"
+    | "DRAFT_UPDATED"
+    | "DRAFT_PAUSED"
+    | "DRAFT_RESUMED"
+    | "DRAFT_READY_FOR_WRITE"
+    | "DRAFT_CANCELLED";
 
 export interface WhatsappReplyButton {
     id: string;
@@ -150,4 +162,106 @@ export interface SanitizedProjectSummary {
     locationName: string;
     status: string;
     progressPercent: number | null;
+}
+
+// --- Phase 3: Conversational Sessions, Provenanced Drafts & AI Cost Guard ---
+
+export type DataProvenance =
+    | "DECLARED"
+    | "EXISTING"
+    | "OBSERVED_MEDIA"
+    | "INFERRED"
+    | "PENDING_CONFIRMATION";
+
+export interface ProvenancedValue<T> {
+    value: T;
+    provenance: DataProvenance;
+    updatedAtIso: string;
+}
+
+export type DraftMode = "EXISTING_TICKET" | "SUBTICKET_DRAFT" | "NEW_TICKET_DRAFT";
+
+export type DraftStatus =
+    | "COLLECTING"
+    | "PAUSED"
+    | "AWAITING_CONFIRMATION"
+    | "READY_FOR_WRITE"
+    | "COMMITTED"
+    | "CANCELLED";
+
+export interface PendingWorkValue {
+    hasPending: boolean;
+    details?: string | null;
+}
+
+export interface TechnicalReportFields {
+    clientOrLocationRef?: ProvenancedValue<string>;
+    equipmentRef?: ProvenancedValue<string>;
+    reportedFault?: ProvenancedValue<string>;
+    technicalDiagnosis?: ProvenancedValue<string>;
+    workPerformed?: ProvenancedValue<string>;
+    materialsUsed?: ProvenancedValue<string[] | "NINGUNO">;
+    testsPerformed?: ProvenancedValue<string>;
+    pendingWork?: ProvenancedValue<PendingWorkValue>;
+    evidenceNote?: ProvenancedValue<string>;
+}
+
+export type DraftFieldKey = keyof TechnicalReportFields;
+
+export interface TechnicalReportDraft {
+    draftKey: string;
+    uid: string;
+    mode: DraftMode;
+    status: DraftStatus;
+    ticketId: string | null;
+    ticketNumber: string | null;
+    parentTicketId: string | null;
+    parentTicketNumber: string | null;
+    clientName: string | null;
+    locationLabel: string | null;
+    serviceType: string | null;
+    fields: TechnicalReportFields;
+    missingFields: DraftFieldKey[];
+    lastAskedField: DraftFieldKey | null;
+    correctionMode: boolean;
+    turnCount: number;
+    rawNotesHistory: string[];
+    createdAtIso: string;
+    updatedAtIso: string;
+}
+
+export type WhatsappSessionState =
+    | "IDLE"
+    | "DISAMBIGUATING"
+    | "COLLECTING"
+    | "AWAITING_CONFIRMATION";
+
+export interface WhatsappSessionDoc {
+    uid: string;
+    activeDraftKey: string | null;
+    state: WhatsappSessionState;
+    pendingTextBuffer: string | null;
+    disambiguationCandidateIds: string[];
+    updatedAtIso: string;
+}
+
+export interface AiBudgetConfig {
+    aiEnabled: boolean;
+    monthlyCapUsd: number;
+    dailyUserCapUsd: number;
+    alertThresholds: number[]; // e.g. [0.7, 0.9]
+}
+
+export interface AiUsageLedgerEntry {
+    uid: string;
+    ticketId: string | null;
+    draftKey: string | null;
+    model: string;
+    task: "EXTRACT_REPORT" | "SUMMARIZE_DRAFT";
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    dayKey: string; // YYYY-MM-DD
+    monthKey: string; // YYYY-MM
+    createdAtIso: string;
 }

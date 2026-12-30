@@ -2,11 +2,20 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.buildPhase1Reply = buildPhase1Reply;
 exports.parsePhase2Intent = parsePhase2Intent;
+exports.parsePhase3Intent = parsePhase3Intent;
 exports.buildUnauthorizedReply = buildUnauthorizedReply;
 exports.buildTicketListReply = buildTicketListReply;
 exports.buildTicketDetailReply = buildTicketDetailReply;
 exports.buildProjectListReply = buildProjectListReply;
 exports.buildHelpReply = buildHelpReply;
+exports.buildDisambiguationReply = buildDisambiguationReply;
+exports.buildNoMatchDraftModeReply = buildNoMatchDraftModeReply;
+exports.buildGuidedQuestionReply = buildGuidedQuestionReply;
+exports.buildDraftSummaryReply = buildDraftSummaryReply;
+exports.buildDraftReadyReply = buildDraftReadyReply;
+exports.buildOpenDraftsListReply = buildOpenDraftsListReply;
+exports.buildBudgetExceededReply = buildBudgetExceededReply;
+const draft_schema_1 = require("./draft-schema");
 const ROLE_LABELS = {
     ADMIN: "Administrador",
     GERENTE: "Gerente",
@@ -22,6 +31,11 @@ const STATUS_LABELS = {
     WAITING_PARTS: "Esperando repuestos",
     COMPLETED: "Completado",
     CANCELLED: "Cancelado",
+};
+const DRAFT_MODE_LABELS = {
+    EXISTING_TICKET: "Reporte de orden",
+    SUBTICKET_DRAFT: "Subticket (servicio adicional)",
+    NEW_TICKET_DRAFT: "Borrador de ticket nuevo",
 };
 /**
  * Pure reply builder kept from Phase 1 for backwards compatibility and tests.
@@ -60,8 +74,15 @@ function buildPhase1Reply(doc) {
         ],
     };
 }
+function normalizeCommandText(raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+}
 /**
- * Deterministic intent parser for Phase 2 (zero AI cost).
+ * Deterministic intent parser kept from Phase 2 for backwards compatibility and unit tests.
  */
 function parsePhase2Intent(doc) {
     const replyId = (doc.interactiveReplyId || "").trim();
@@ -75,10 +96,7 @@ function parsePhase2Intent(doc) {
     if (replyId === "menu_help")
         return { type: "HELP" };
     const rawText = (doc.text || "").trim();
-    const lower = rawText
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
+    const lower = normalizeCommandText(rawText);
     const searchMatch = rawText.match(/^(?:buscar|busca|villa|cliente)\s+(.+)$/i);
     if (searchMatch && searchMatch[1]?.trim()) {
         return { type: "SEARCH_TICKETS", query: searchMatch[1].trim() };
@@ -89,8 +107,92 @@ function parsePhase2Intent(doc) {
     if (/^(ayuda|help|comandos|\?)$/.test(lower)) {
         return { type: "HELP" };
     }
-    // Default for greetings ("hola", "tickets", "mis ordenes", etc.)
     return { type: "LIST_TICKETS" };
+}
+/**
+ * Phase 3 intent parser: routes deterministic commands and interactive callbacks at $0 AI cost,
+ * and forwards natural-language operational messages to `FREE_TEXT_REPORT`.
+ */
+function parsePhase3Intent(doc) {
+    const replyId = (doc.interactiveReplyId || "").trim();
+    if (replyId) {
+        if (replyId.startsWith("ticket_select:")) {
+            return { type: "SELECT_TICKET", ticketId: replyId.slice("ticket_select:".length) };
+        }
+        if (replyId.startsWith("draft_start_report:")) {
+            return { type: "START_TICKET_REPORT", ticketId: replyId.slice("draft_start_report:".length) };
+        }
+        if (replyId.startsWith("disambig_ticket:")) {
+            return { type: "DISAMBIGUATE_PICK_TICKET", ticketId: replyId.slice("disambig_ticket:".length) };
+        }
+        if (replyId.startsWith("draft_resume:")) {
+            return { type: "RESUME_DRAFT", draftKey: replyId.slice("draft_resume:".length) };
+        }
+        if (replyId === "menu_tickets")
+            return { type: "LIST_TICKETS" };
+        if (replyId === "menu_projects")
+            return { type: "LIST_PROJECTS" };
+        if (replyId === "menu_drafts")
+            return { type: "LIST_DRAFTS" };
+        if (replyId === "menu_help")
+            return { type: "HELP" };
+        if (replyId === "draft_pause")
+            return { type: "PAUSE_DRAFT" };
+        if (replyId === "draft_cancel")
+            return { type: "CANCEL_DRAFT" };
+        if (replyId === "draft_confirm")
+            return { type: "CONFIRM_DRAFT" };
+        if (replyId === "draft_correct")
+            return { type: "CORRECT_DRAFT" };
+        if (replyId === "draft_no_materials")
+            return { type: "QUICK_NO_MATERIALS" };
+        if (replyId === "draft_no_pending")
+            return { type: "QUICK_NO_PENDING" };
+        if (replyId === "draft_mode_subticket")
+            return { type: "START_SUBTICKET_DRAFT" };
+        if (replyId === "draft_mode_new")
+            return { type: "START_NEW_TICKET_DRAFT" };
+    }
+    const rawText = (doc.text || "").trim();
+    if (!rawText) {
+        if (doc.type !== "text" && doc.type !== "interactive") {
+            return { type: "UNSUPPORTED_MEDIA", mediaType: doc.type };
+        }
+        return { type: "LIST_TICKETS" };
+    }
+    const lower = normalizeCommandText(rawText);
+    const searchMatch = rawText.match(/^(?:buscar|busca)\s+(.+)$/i);
+    if (searchMatch && searchMatch[1]?.trim()) {
+        return { type: "SEARCH_TICKETS", query: searchMatch[1].trim() };
+    }
+    if (/^(tickets?|ordenes|mis\s+ordenes|mis\s+tickets|menu)$/.test(lower)) {
+        return { type: "LIST_TICKETS" };
+    }
+    if (/^(hola|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches|saludos)[!.\s]*$/.test(lower)) {
+        return { type: "LIST_TICKETS" };
+    }
+    if (/^(proyecto|proyectos|obras?)$/.test(lower)) {
+        return { type: "LIST_PROJECTS" };
+    }
+    if (/^(borradores|mis\s+borradores|retomar)$/.test(lower)) {
+        return { type: "LIST_DRAFTS" };
+    }
+    if (/^(pausar|pausa)$/.test(lower)) {
+        return { type: "PAUSE_DRAFT" };
+    }
+    if (/^(cancelar|descartar)$/.test(lower)) {
+        return { type: "CANCEL_DRAFT" };
+    }
+    if (/^(confirmar|confirmo)$/.test(lower)) {
+        return { type: "CONFIRM_DRAFT" };
+    }
+    if (/^(corregir|editar)$/.test(lower)) {
+        return { type: "CORRECT_DRAFT" };
+    }
+    if (/^(ayuda|help|comandos|\?)$/.test(lower)) {
+        return { type: "HELP" };
+    }
+    return { type: "FREE_TEXT_REPORT", text: rawText };
 }
 function buildUnauthorizedReply() {
     return {
@@ -116,11 +218,11 @@ function buildTicketListReply(collaborator, tickets, searchQuery) {
             kind: "buttons",
             body: `👋 Hola *${collaborator.name}* (${roleLabel}).\n\n${emptyMsg}`,
             buttons: [
-                { id: "menu_tickets", title: "Ver órdenes" },
+                { id: "menu_drafts", title: "Mis borradores" },
                 { id: "menu_projects", title: "Ver proyectos" },
                 { id: "menu_help", title: "Ayuda" },
             ],
-            footer: "HECHO App • Fase 2",
+            footer: "HECHO App • Fase 3",
         };
     }
     const rows = tickets.slice(0, 10).map((t) => {
@@ -133,14 +235,14 @@ function buildTicketListReply(collaborator, tickets, searchQuery) {
         };
     });
     const hintLine = collaborator.isManager
-        ? `\n💡 También puedes escribir: *buscar Villa 12* o *buscar <cliente>*.`
-        : `\nToca el botón inferior para elegir una orden y ver su detalle.`;
+        ? `\n💡 Escribe *buscar Villa 12* o cuéntame un reporte directo en lenguaje natural.`
+        : `\n💡 Elige una orden o escríbeme directo qué trabajo realizaste (ej: "Estoy en Apto B301, limpié drenaje").`;
     return {
         kind: "list",
         header: headerScope,
         body: `👋 Hola *${collaborator.name}* (${roleLabel}).\n` +
             `Tienes *${tickets.length}* ${tickets.length === 1 ? "orden activa" : "órdenes activas"} disponible(s).${hintLine}`,
-        footer: "HECHO App • Identificación verificada",
+        footer: "HECHO App • Asistente Operativo",
         buttonText: "Seleccionar orden",
         sections: [
             {
@@ -169,17 +271,17 @@ function buildTicketDetailReply(collaborator, ticket) {
         `• *Fotos registradas:* ${ticket.photosCount}`,
         `• *Diagnóstico:* ${ticket.hasDiagnosis ? "Registrado" : "Pendiente"}`,
         ...(ticket.description ? [`\n📝 *Descripción:* ${ticket.description.slice(0, 240)}`] : []),
-        `\n_(En Fase 3 podrás reportar avance por texto/voz directamente sobre esta orden.)_`,
+        `\nToca *Reportar avance* para iniciar el informe guiado sobre esta orden.`,
     ];
     return {
         kind: "buttons",
         body: lines.join("\n"),
         buttons: [
+            { id: `draft_start_report:${ticket.id}`, title: "Reportar avance" },
             { id: "menu_tickets", title: "Mis órdenes" },
-            { id: "menu_projects", title: "Mis proyectos" },
             { id: "menu_help", title: "Ayuda" },
         ],
-        footer: "HECHO App • Solo lectura (Fase 2)",
+        footer: "HECHO App • Fase 3",
     };
 }
 function buildProjectListReply(collaborator, projects) {
@@ -189,9 +291,10 @@ function buildProjectListReply(collaborator, projects) {
             body: `📁 *${collaborator.name}*, no tienes proyectos activos asignados en este momento.`,
             buttons: [
                 { id: "menu_tickets", title: "Ver órdenes" },
+                { id: "menu_drafts", title: "Mis borradores" },
                 { id: "menu_help", title: "Ayuda" },
             ],
-            footer: "HECHO App • Fase 2",
+            footer: "HECHO App • Fase 3",
         };
     }
     const lines = projects.slice(0, 10).map((p, idx) => {
@@ -203,30 +306,258 @@ function buildProjectListReply(collaborator, projects) {
         body: `🏗️ *Proyectos activos (${projects.length}):*\n\n${lines.join("\n")}`,
         buttons: [
             { id: "menu_tickets", title: "Ver órdenes" },
+            { id: "menu_drafts", title: "Mis borradores" },
             { id: "menu_help", title: "Ayuda" },
         ],
-        footer: "HECHO App • Fase 2",
+        footer: "HECHO App • Fase 3",
     };
 }
-function buildHelpReply(collaborator) {
+function buildHelpReply(collaborator, openDraftsCount = 0) {
     const roleLabel = ROLE_LABELS[collaborator.role] || collaborator.role;
     const managerTip = collaborator.isManager
         ? `• *buscar <villa o cliente>* — filtra órdenes por villa, zona, cliente o número\n`
         : `• *buscar <texto>* — filtra entre tus órdenes asignadas\n`;
+    const draftsLine = openDraftsCount > 0
+        ? `\n📌 Tienes *${openDraftsCount}* borrador(es) abierto(s). Escribe *borradores* para retomar.`
+        : "";
     return {
         kind: "buttons",
-        body: `ℹ️ *HECHO App por WhatsApp — Ayuda (Fase 2)*\n` +
+        body: `ℹ️ *HECHO App por WhatsApp — Ayuda (Fase 3)*\n` +
             `Usuario verificado: *${collaborator.name}* (${roleLabel})\n\n` +
-            `Comandos disponibles:\n` +
+            `Comandos rápidos:\n` +
             `• *tickets* — ver tus órdenes activas\n` +
             `• *proyectos* — ver tus proyectos activos\n` +
             managerTip +
-            `• *ayuda* — mostrar este menú`,
+            `• *borradores* — ver o retomar informes pausados\n` +
+            `• *pausar* / *cancelar* — gestionar el borrador actual\n\n` +
+            `💬 *Reporte libre:* Escribe directamente lo que hiciste en campo (ej. "Estoy en Apto B301, limpié drenaje tapado") y te guiaré solo con lo que falte.${draftsLine}`,
         buttons: [
             { id: "menu_tickets", title: "Ver órdenes" },
+            { id: "menu_drafts", title: "Mis borradores" },
             { id: "menu_projects", title: "Ver proyectos" },
         ],
-        footer: "HECHO SRL • Fase 2",
+        footer: "HECHO SRL • Fase 3",
+    };
+}
+// --- Phase 3 Conversational & Multi-Ticket Reply Builders ---
+function formatDraftHeader(draft) {
+    if (draft.mode === "EXISTING_TICKET" && draft.ticketNumber) {
+        return `📋 *${draft.ticketNumber}*${draft.locationLabel ? ` (${draft.locationLabel})` : ""}`;
+    }
+    if (draft.mode === "SUBTICKET_DRAFT") {
+        return `➕ *Subticket adicional*${draft.parentTicketNumber ? ` (de ${draft.parentTicketNumber})` : ""}`;
+    }
+    return `📝 *Borrador de ticket nuevo*`;
+}
+function formatMaterialsValue(val) {
+    return val === "NINGUNO" ? "Ninguno" : val.join(", ");
+}
+function formatPendingValue(val) {
+    if (!val.hasPending)
+        return "Sin trabajos pendientes";
+    return val.details ? `Sí — ${val.details}` : "Sí (detalles pendientes)";
+}
+function provenanceTag(provenance) {
+    if (provenance === "INFERRED")
+        return " _(inferido — confirmar)_";
+    if (provenance === "EXISTING")
+        return " _(en orden)_";
+    return "";
+}
+function buildDisambiguationReply(collaborator, candidates) {
+    const rows = candidates.slice(0, 10).map((t) => ({
+        id: `disambig_ticket:${t.id}`,
+        title: t.ticketNumber.slice(0, 24),
+        description: `${t.clientName} • ${t.specificLocation || t.locationName}`.slice(0, 72),
+    }));
+    return {
+        kind: "list",
+        header: "¿A cuál orden corresponde?",
+        body: `Encontré *${candidates.length}* órdenes activas que coinciden con tu mensaje, *${collaborator.name}*.\n\n` +
+            `Selecciona la orden correcta para guardar tu reporte sin mezclar datos:`,
+        footer: "HECHO App • Selección de orden",
+        buttonText: "Elegir orden",
+        sections: [{ title: "Órdenes coincidentes", rows }],
+    };
+}
+function buildNoMatchDraftModeReply(collaborator, hasActiveTickets) {
+    const body = hasActiveTickets
+        ? `🤔 *${collaborator.name}*, no identifiqué a cuál orden activa corresponde tu reporte.\n\n` +
+            `¿Cómo deseas registrarlo?`
+        : `🤔 *${collaborator.name}*, no tienes órdenes activas coincidentes para ese reporte.\n\n` +
+            `Puedes crear un *Borrador nuevo* para validación de gerencia o un *Servicio adicional*:`;
+    return {
+        kind: "buttons",
+        body,
+        buttons: [
+            { id: "draft_mode_subticket", title: "Servicio extra" },
+            { id: "draft_mode_new", title: "Borrador nuevo" },
+            { id: "menu_tickets", title: "Elegir orden" },
+        ],
+        footer: "HECHO App • Fase 3",
+    };
+}
+function buildGuidedQuestionReply(draft, options) {
+    const nextField = draft.missingFields[0];
+    const capturedLines = [];
+    if (draft.fields.clientOrLocationRef) {
+        capturedLines.push(`• *Ubicación:* ${draft.fields.clientOrLocationRef.value}${provenanceTag(draft.fields.clientOrLocationRef.provenance)}`);
+    }
+    if (draft.fields.equipmentRef) {
+        capturedLines.push(`• *Equipo:* ${draft.fields.equipmentRef.value}${provenanceTag(draft.fields.equipmentRef.provenance)}`);
+    }
+    if (draft.fields.reportedFault) {
+        capturedLines.push(`• *Falla:* ${draft.fields.reportedFault.value}${provenanceTag(draft.fields.reportedFault.provenance)}`);
+    }
+    if (draft.fields.technicalDiagnosis) {
+        capturedLines.push(`• *Diagnóstico:* ${draft.fields.technicalDiagnosis.value}${provenanceTag(draft.fields.technicalDiagnosis.provenance)}`);
+    }
+    if (draft.fields.workPerformed) {
+        capturedLines.push(`• *Trabajo:* ${draft.fields.workPerformed.value}${provenanceTag(draft.fields.workPerformed.provenance)}`);
+    }
+    if (draft.fields.materialsUsed) {
+        capturedLines.push(`• *Materiales:* ${formatMaterialsValue(draft.fields.materialsUsed.value)}`);
+    }
+    if (draft.fields.testsPerformed) {
+        capturedLines.push(`• *Pruebas:* ${draft.fields.testsPerformed.value}`);
+    }
+    if (draft.fields.pendingWork) {
+        capturedLines.push(`• *Pendientes:* ${formatPendingValue(draft.fields.pendingWork.value)}`);
+    }
+    const pauseNotice = options?.autoPausedLabel
+        ? `⏸️ Pausé tu borrador anterior (${options.autoPausedLabel}) sin perder datos.\n\n`
+        : "";
+    const prefix = options?.prefixNote ? `${options.prefixNote}\n\n` : "";
+    const capturedBlock = capturedLines.length > 0
+        ? `*Datos capturados hasta ahora:*\n${capturedLines.join("\n")}\n\n`
+        : "";
+    const remainingCount = draft.missingFields.length;
+    const questionText = nextField
+        ? options?.suggestedQuestion || draft_schema_1.FIELD_QUESTIONS_ES[nextField]
+        : "Todos los campos obligatorios están completos.";
+    const body = `${pauseNotice}${prefix}${formatDraftHeader(draft)}\n` +
+        `${capturedBlock}` +
+        `❓ *Faltan ${remainingCount} dato(s):*\n${questionText}`;
+    const buttons = [];
+    if (nextField === "materialsUsed") {
+        buttons.push({ id: "draft_no_materials", title: "Sin materiales" });
+    }
+    else if (nextField === "pendingWork") {
+        buttons.push({ id: "draft_no_pending", title: "Sin pendientes" });
+    }
+    buttons.push({ id: "draft_pause", title: "Pausar borrador" });
+    if (buttons.length < 3) {
+        buttons.push({ id: "menu_drafts", title: "Mis borradores" });
+    }
+    return {
+        kind: "buttons",
+        body,
+        buttons: buttons.slice(0, 3),
+        footer: `Falta: ${nextField ? draft_schema_1.FIELD_LABELS_ES[nextField] : "Confirmación"}`.slice(0, 60),
+    };
+}
+function buildDraftSummaryReply(draft, autoPausedLabel) {
+    const f = draft.fields;
+    const lines = [
+        ...(autoPausedLabel ? [`⏸️ Pausé tu borrador anterior (${autoPausedLabel}) sin perder datos.\n`] : []),
+        `✅ *Resumen del informe — ${DRAFT_MODE_LABELS[draft.mode]}*`,
+        formatDraftHeader(draft),
+        "",
+        ...(f.clientOrLocationRef
+            ? [`• *Cliente/Ubicación:* ${f.clientOrLocationRef.value}${provenanceTag(f.clientOrLocationRef.provenance)}`]
+            : []),
+        `• *Equipo:* ${f.equipmentRef?.value || "—"}${f.equipmentRef ? provenanceTag(f.equipmentRef.provenance) : ""}`,
+        `• *Falla reportada:* ${f.reportedFault?.value || "—"}${f.reportedFault ? provenanceTag(f.reportedFault.provenance) : ""}`,
+        `• *Diagnóstico:* ${f.technicalDiagnosis?.value || "—"}${f.technicalDiagnosis ? provenanceTag(f.technicalDiagnosis.provenance) : ""}`,
+        `• *Trabajo realizado:* ${f.workPerformed?.value || "—"}${f.workPerformed ? provenanceTag(f.workPerformed.provenance) : ""}`,
+        `• *Materiales:* ${f.materialsUsed ? formatMaterialsValue(f.materialsUsed.value) : "—"}`,
+        `• *Pruebas:* ${f.testsPerformed?.value || "—"}${f.testsPerformed ? provenanceTag(f.testsPerformed.provenance) : ""}`,
+        `• *Pendientes:* ${f.pendingWork ? formatPendingValue(f.pendingWork.value) : "—"}`,
+        "",
+        `¿Confirmas que estos datos son correctos?`,
+    ];
+    return {
+        kind: "buttons",
+        body: lines.join("\n"),
+        buttons: [
+            { id: "draft_confirm", title: "Confirmar" },
+            { id: "draft_correct", title: "Corregir" },
+            { id: "draft_pause", title: "Pausar" },
+        ],
+        footer: "HECHO App • Confirmación humana",
+    };
+}
+function buildDraftReadyReply(draft) {
+    const targetNote = draft.mode === "EXISTING_TICKET"
+        ? `Listo para registrarse sobre la orden *${draft.ticketNumber || draft.ticketId}*.`
+        : draft.mode === "SUBTICKET_DRAFT"
+            ? `Listo para crearse como *Subticket* vinculado a *${draft.parentTicketNumber || "orden padre"}* (Fase 4).`
+            : `Listo para enviarse como *Borrador de ticket nuevo* a validación de gerencia (Fase 4).`;
+    return {
+        kind: "buttons",
+        body: `🎯 *Borrador confirmado y validado*\n\n` +
+            `• ID de borrador: \`${draft.draftKey}\`\n` +
+            `• Estado: *LISTO PARA REGISTRO (Fase 3)*\n` +
+            `• ${targetNote}\n\n` +
+            `_(En Fase 4 activaremos la escritura transaccional en HECHO App con numeración oficial y notificación al supervisor.)_`,
+        buttons: [
+            { id: "menu_tickets", title: "Mis órdenes" },
+            { id: "menu_drafts", title: "Mis borradores" },
+            { id: "menu_help", title: "Ayuda" },
+        ],
+        footer: "HECHO App • Trazabilidad activa",
+    };
+}
+function buildOpenDraftsListReply(collaborator, drafts) {
+    if (drafts.length === 0) {
+        return {
+            kind: "buttons",
+            body: `📂 *${collaborator.name}*, no tienes borradores abiertos o pausados en este momento.`,
+            buttons: [
+                { id: "menu_tickets", title: "Mis órdenes" },
+                { id: "draft_mode_new", title: "Borrador nuevo" },
+                { id: "menu_help", title: "Ayuda" },
+            ],
+            footer: "HECHO App • Borradores",
+        };
+    }
+    const rows = drafts.slice(0, 10).map((d) => {
+        const title = d.ticketNumber || (d.mode === "SUBTICKET_DRAFT" ? "Subticket extra" : "Borrador nuevo");
+        const loc = d.locationLabel || d.fields.clientOrLocationRef?.value || "Sin ubicación";
+        const progress = d.missingFields.length === 0 ? "Listo p/confirmar" : `Faltan ${d.missingFields.length}`;
+        return {
+            id: `draft_resume:${d.draftKey}`,
+            title: title.slice(0, 24),
+            description: `${loc} • ${progress}`.slice(0, 72),
+        };
+    });
+    return {
+        kind: "list",
+        header: "Tus borradores abiertos",
+        body: `📂 *${collaborator.name}*, tienes *${drafts.length}* borrador(es) guardado(s) sin perder información.\n` +
+            `Selecciona uno para retomarlo exactamente donde lo dejaste:`,
+        footer: "HECHO App • Multi-ticket",
+        buttonText: "Retomar borrador",
+        sections: [{ title: "Borradores guardados", rows }],
+    };
+}
+function buildBudgetExceededReply(reason) {
+    const detail = reason === "USER_DAILY_CAP_EXCEEDED"
+        ? "Has alcanzado tu límite diario de consultas asistidas por IA."
+        : reason === "AI_DISABLED"
+            ? "El asistente de IA está pausado temporalmente por administración."
+            : "Se alcanzó el presupuesto mensual configurado para el asistente de IA.";
+    return {
+        kind: "buttons",
+        body: `⚠️ *Asistente IA en modo ahorro*\n\n` +
+            `${detail}\n` +
+            `Los comandos directos (*tickets*, *proyectos*, *buscar*, *borradores*) siguen funcionando con normalidad.`,
+        buttons: [
+            { id: "menu_tickets", title: "Mis órdenes" },
+            { id: "menu_drafts", title: "Mis borradores" },
+            { id: "menu_help", title: "Ayuda" },
+        ],
+        footer: "HECHO App • Control de costes",
     };
 }
 //# sourceMappingURL=replies.js.map
