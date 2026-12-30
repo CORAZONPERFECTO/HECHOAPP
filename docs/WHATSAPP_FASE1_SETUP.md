@@ -31,7 +31,7 @@ firebase functions:secrets:set GEMINI_API_KEY
 
 ---
 
-## 3. Desplegar únicamente las funciones de WhatsApp Ops (Fases 1, 2 y 3)
+## 3. Desplegar únicamente las funciones de WhatsApp Ops (Fases 1 a 4)
 
 Cuando autorices el despliegue de prueba, despliega **solo** estas funciones nuevas (no toca el resto de tus Cloud Functions):
 
@@ -55,26 +55,30 @@ Al terminar, la terminal te mostrará la URL pública de **`whatsappOpsWebhook`*
 
 ---
 
-## 5. Prueba en vivo (Fases 1, 2 y 3)
+## 5. Prueba en vivo (Fases 1, 2, 3 y 4)
 
 1. Verifica que tu usuario en Firestore (`users/{uid}`) tenga tu número de WhatsApp en el campo `telefono` y `activo: true`.
 2. Desde tu WhatsApp (agregado en la lista de prueba de Meta), envía `hola` al número de prueba oficial:
    - Recibirás saludo personalizado con tu nombre y rol verificado, más una **Lista Interactiva** con tus órdenes activas (`TK-...` + cliente/villa).
    - Al tocar una orden verás su ficha resumida con el botón **Reportar avance**.
    - Si eres Admin/Gerente, prueba escribir **`buscar Villa`** o **`buscar <nombre de cliente>`**.
-3. **Prueba conversacional (Fase 3):**
+3. **Prueba conversacional y registro real (Fases 3 y 4):**
    - Envía un reporte natural, por ejemplo: `"Estoy en el apartamento B301. El aire tiene un liqueo de agua. Encontré el drenaje obstruido, lo limpié y ahora está funcionando correctamente"`.
    - El asistente identificará la orden (o te pedirá elegir si hay más de una), extraerá los campos con `gemini-3.5-flash-lite` y preguntará **únicamente los datos faltantes**.
    - Prueba tocar **Pausar borrador**, iniciar otro reporte en otra orden, y luego escribir **`borradores`** para retomar el primero sin mezclar datos.
-   - Al completar todos los datos, revisa el resumen y toca **Confirmar** (el borrador quedará en estado `READY_FOR_WRITE` dentro de `whatsapp_sessions/{uid}/drafts/{draftKey}`, sin modificar aún `tickets` hasta Fase 4).
+   - Al completar todos los datos, revisa el resumen y toca **Confirmar**:
+     - **Sobre orden existente:** actualiza diagnóstico/solución/pruebas en `tickets/{id}` (sin autocerrarla a `COMPLETED`), agrega el evento en `ticketEvents` y auditoría en `auditLogs`.
+     - **Servicio extra (Subticket):** genera `TK-YYYY-MM-DD-XXX-S1` heredando cliente y villa de la orden padre.
+     - **Trabajo no programado:** genera `BOR-YYYY-MM-DD-XXX` (`PENDING_VALIDATION`) si eres técnico, o `TK-YYYY-MM-DD-XXX` si eres gerente/admin.
+   - Recibirás tu comprobante oficial por WhatsApp con el número y el ID del registro, y la campana de notificaciones de HECHOAPP mostrará la alerta a los supervisores con enlace directo `/tickets/{id}`.
 4. **Control de presupuesto IA (opcional en Firestore):**
    - Por defecto: tope mensual `$25 USD`, tope diario por colaborador `$1.50 USD`, alertas al `70%` y `90%`.
    - Puedes ajustar estos límites en cualquier momento en el documento `ai_budget_config/whatsapp_ops` (`aiEnabled`, `monthlyCapUsd`, `dailyUserCapUsd`, `alertThresholds`).
 5. En **Firebase Console → Firestore**, verifica:
-   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"`, `phase: "PHASE_3_AI_CONVERSATION"`.
-   - `whatsapp_sessions/{uid}` y `whatsapp_sessions/{uid}/drafts/{draftKey}`.
+   - `whatsapp_inbox/{wamid}` con `status: "PROCESSED"`, `phase: "PHASE_4_REGISTRATION"`.
+   - `tickets/{id}`, `ticketEvents`, `auditLogs` y `users/{supervisorUid}/notifications`.
    - `ai_usage_ledger` y `ai_budget_usage` con tokens y coste estimado por llamada.
-   - `whatsapp_ops_logs` con auditoría completa.
+   - `whatsapp_ops_logs` con auditoría completa (`DRAFT_COMMITTED`, `SUPERVISOR_NOTIFIED`).
 
 ---
 

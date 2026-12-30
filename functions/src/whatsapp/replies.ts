@@ -632,6 +632,61 @@ export function buildDraftReadyReply(draft: TechnicalReportDraft): OutboundReply
     };
 }
 
+export function buildDraftCommittedReply(params: {
+    mode: TechnicalReportDraft["mode"];
+    ticketId: string;
+    ticketNumber: string;
+    isDraftRecord: boolean;
+    parentTicketNumber?: string | null;
+    validationStatus?: "PENDING_VALIDATION" | "VALIDATED";
+    notifiedSupervisorsCount: number;
+    alreadyCommitted?: boolean;
+}): OutboundReply {
+    const heading = params.alreadyCommitted
+        ? `✅ *Registro ya confirmado previamente*`
+        : params.mode === "SUBTICKET_DRAFT"
+            ? `✅ *Subticket registrado en HECHO App*`
+            : params.mode === "NEW_TICKET_DRAFT"
+                ? params.isDraftRecord
+                    ? `✅ *Borrador registrado en HECHO App*`
+                    : `✅ *Nueva orden registrada en HECHO App*`
+                : `✅ *Informe técnico registrado en HECHO App*`;
+
+    const statusLine =
+        params.validationStatus === "VALIDATED"
+            ? "Validado (Abierto)"
+            : params.mode === "EXISTING_TICKET"
+                ? "En ejecución — Pendiente de validación"
+                : "Borrador — Pendiente de validación por gerencia";
+
+    const parentLine =
+        params.mode === "SUBTICKET_DRAFT" && params.parentTicketNumber
+            ? `• *Orden padre:* ${params.parentTicketNumber}\n`
+            : "";
+
+    const notifyLine =
+        params.notifiedSupervisorsCount > 0
+            ? `🔔 Supervisores notificados en HECHO App (${params.notifiedSupervisorsCount}).`
+            : `📝 Registro guardado con trazabilidad completa en HECHO App.`;
+
+    return {
+        kind: "buttons",
+        body:
+            `${heading}\n\n` +
+            `• *Número:* ${params.ticketNumber}\n` +
+            `${parentLine}` +
+            `• *ID de registro:* \`${params.ticketId}\`\n` +
+            `• *Estado:* ${statusLine}\n\n` +
+            `${notifyLine}`,
+        buttons: [
+            { id: "menu_tickets", title: "Mis órdenes" },
+            { id: "menu_drafts", title: "Mis borradores" },
+            { id: "menu_help", title: "Ayuda" },
+        ],
+        footer: "HECHO App • Registro verificado",
+    };
+}
+
 export function buildOpenDraftsListReply(
     collaborator: AuthorizedCollaborator,
     drafts: TechnicalReportDraft[]

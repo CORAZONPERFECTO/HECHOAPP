@@ -13,6 +13,8 @@ const inbox_1 = require("./inbox");
 const meta_client_1 = require("./meta-client");
 const replies_1 = require("./replies");
 const session_store_1 = require("./session-store");
+const supervisor_notifier_1 = require("./supervisor-notifier");
+const ticket_writer_1 = require("./ticket-writer");
 const whatsappAccessToken = (0, params_1.defineSecret)("WHATSAPP_ACCESS_TOKEN");
 const whatsappPhoneNumberId = (0, params_1.defineSecret)("WHATSAPP_PHONE_NUMBER_ID");
 const geminiApiKey = (0, params_1.defineSecret)("GEMINI_API_KEY");
@@ -35,12 +37,13 @@ async function dispatchOutboundReply(config, to, reply) {
 /**
  * Asynchronous processor triggered whenever a unique message enters `whatsapp_inbox/{wamid}`.
  *
- * Phase 3 Flow:
+ * Phase 4 Flow:
  * 1. Check emergency kill switch `WHATSAPP_OPS_ENABLED`.
  * 2. Identify & authorize collaborator by E.164 phone (`whatsapp_phone_index` + fallback).
  * 3. Reject unknown/inactive/non-staff phones safely without leaking any company data.
- * 4. Run Phase 3 conversational engine (deterministic commands at $0 AI cost, Gemini 3.5 Flash-Lite
- *    extraction with budget guard & ledger, multi-ticket isolated drafts, and human confirmation).
+ * 4. Run conversational engine (Phase 2 RBAC context, Phase 3 Gemini extraction + multi-ticket
+ *    sessions + budget guard, Phase 4 atomic commit into `tickets`/`ticketEvents`/`auditLogs`
+ *    + real-time supervisor In-App notifications).
  */
 exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
     document: `${inbox_1.WHATSAPP_INBOX_COLLECTION}/{wamid}`,
@@ -68,7 +71,7 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
     const startedAtMs = Date.now();
     await snap.ref.update({
         status: "PROCESSING",
-        phase: "PHASE_3_AI_CONVERSATION",
+        phase: "PHASE_4_REGISTRATION",
     });
     try {
         const metaConfig = {
@@ -106,13 +109,15 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
             role: collaborator.role,
             source: resolution.source,
         });
-        // 2. Run Phase 3 conversational orchestration (RBAC + multi-ticket sessions + Gemini + budget guard)
+        // 2. Run Phase 4 conversational orchestration + transactional registration
         const resolvedGeminiKey = geminiApiKey.value() || process.env.GEMINI_API_KEY || "";
         const turnResult = await (0, conversation_engine_1.processCollaboratorTurn)({
             contextStore: (0, context_service_1.createFirestoreContextStore)(db),
             sessionStore: (0, session_store_1.createFirestoreSessionStore)(db),
             costStore: (0, cost_guard_1.createFirestoreCostStore)(db),
             aiRunner: (0, ai_orchestrator_1.createGeminiModelRunner)(resolvedGeminiKey),
+            ticketWriterStore: (0, ticket_writer_1.createFirestoreTicketWriterStore)(db),
+            supervisorNotifierStore: (0, supervisor_notifier_1.createFirestoreSupervisorNotifierStore)(db),
             logEvent: (evt, details) => (0, inbox_1.logWhatsappOpsEvent)(inboxStore, evt, details),
         }, collaborator, data, wamid);
         // 3. Send interactive WhatsApp reply

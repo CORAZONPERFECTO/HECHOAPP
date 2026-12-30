@@ -231,6 +231,19 @@ export interface Ticket {
     standbyAt?: Timestamp | any;
     standbyBy?: string;
 
+    // WhatsApp Ops / Subtickets / Draft Validation Metadata (Phase 4)
+    isSubticket?: boolean;
+    parentTicketId?: string;
+    parentTicketNumber?: string;
+    isDraft?: boolean;
+    validationStatus?: 'PENDING_VALIDATION' | 'VALIDATED' | 'CORRECTION_REQUIRED';
+    sourceChannel?: 'WEB' | 'WHATSAPP' | 'MOBILE';
+    sourceDraftKey?: string;
+    whatsappEquipmentRef?: string;
+    whatsappMaterialsReported?: string[] | 'NINGUNO';
+    whatsappTestsPerformed?: string;
+    lastWhatsappReportAt?: Timestamp | any;
+
     createdAt: Timestamp;
     updatedAt: Timestamp;
 }

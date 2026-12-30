@@ -46,7 +46,8 @@ export interface WhatsappInboxDocument {
     phase:
         | "PHASE_1_CONNECTIVITY"
         | "PHASE_2_IDENTITY_CONTEXT"
-        | "PHASE_3_AI_CONVERSATION";
+        | "PHASE_3_AI_CONVERSATION"
+        | "PHASE_4_REGISTRATION";
     collaboratorUid?: string | null;
     collaboratorRole?: string | null;
     receivedAt: FirebaseFirestore.FieldValue | FirebaseFirestore.Timestamp;
@@ -77,6 +78,9 @@ export type WhatsappOpsEventType =
     | "DRAFT_PAUSED"
     | "DRAFT_RESUMED"
     | "DRAFT_READY_FOR_WRITE"
+    | "DRAFT_COMMITTED"
+    | "DRAFT_COMMIT_FAILED"
+    | "SUPERVISOR_NOTIFIED"
     | "DRAFT_CANCELLED";
 
 export interface WhatsappReplyButton {
@@ -226,6 +230,10 @@ export interface TechnicalReportDraft {
     correctionMode: boolean;
     turnCount: number;
     rawNotesHistory: string[];
+    committedTicketId?: string | null;
+    committedTicketNumber?: string | null;
+    committedEventId?: string | null;
+    committedAtIso?: string | null;
     createdAtIso: string;
     updatedAtIso: string;
 }

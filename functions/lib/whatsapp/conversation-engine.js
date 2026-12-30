@@ -7,6 +7,8 @@ const cost_guard_1 = require("./cost-guard");
 const draft_schema_1 = require("./draft-schema");
 const replies_1 = require("./replies");
 const session_store_1 = require("./session-store");
+const supervisor_notifier_1 = require("./supervisor-notifier");
+const ticket_writer_1 = require("./ticket-writer");
 function isSimpleAffirmation(text) {
     const clean = text
         .trim()
@@ -100,11 +102,145 @@ async function runExtractionIntoDraft(params) {
     });
 }
 /**
- * Pure, fully testable Phase 3 conversational engine for authorized HECHOAPP collaborators.
+ * Shared confirmation handler for explicit `draft_confirm` buttons and contextual "sí" replies.
+ * - When `ticketWriterStore` is configured (Phase 4 / production), commits atomically into HECHOAPP
+ *   and notifies active supervisors in `users/{uid}/notifications`.
+ * - When `ticketWriterStore` is omitted (Phase 3 dry-run tests), marks the draft `READY_FOR_WRITE`.
+ */
+async function executeDraftConfirmation(deps, collaborator, session, activeDraft, wamid, now) {
+    const nowIso = now.toISOString();
+    // Phase 3 dry-run mode (no ticketWriterStore injected)
+    if (!deps.ticketWriterStore) {
+        const result = await (0, session_store_1.markDraftReadyForWrite)(deps.sessionStore, session, activeDraft, nowIso);
+        if (!result.ok) {
+            return {
+                reply: (0, replies_1.buildGuidedQuestionReply)(result.draft, {
+                    prefixNote: "⚠️ Aún faltan datos obligatorios antes de poder confirmar este borrador.",
+                }),
+                intentType: "CONFIRM_DRAFT",
+            };
+        }
+        await deps.logEvent("DRAFT_READY_FOR_WRITE", {
+            wamid,
+            uid: collaborator.uid,
+            draftKey: result.draft.draftKey,
+            mode: result.draft.mode,
+            ticketId: result.draft.ticketId,
+            parentTicketId: result.draft.parentTicketId,
+        });
+        return { reply: (0, replies_1.buildDraftReadyReply)(result.draft), intentType: "CONFIRM_DRAFT" };
+    }
+    // Phase 4: Atomic transactional write into HECHOAPP (`tickets`, `ticketEvents`, `auditLogs`, `counters`)
+    const commitRes = await (0, ticket_writer_1.commitDraftToHechoApp)({
+        store: deps.ticketWriterStore,
+        collaborator,
+        draftKey: activeDraft.draftKey,
+        wamid,
+        now,
+    });
+    if (!commitRes.ok || !commitRes.ticketId || !commitRes.ticketNumber) {
+        await deps.logEvent("DRAFT_COMMIT_FAILED", {
+            wamid,
+            uid: collaborator.uid,
+            draftKey: activeDraft.draftKey,
+            errorCode: commitRes.errorCode || "UNKNOWN",
+        });
+        if (commitRes.errorCode === "INCOMPLETE_DRAFT" && commitRes.draft) {
+            return {
+                reply: (0, replies_1.buildGuidedQuestionReply)(commitRes.draft, {
+                    prefixNote: "⚠️ Aún faltan datos obligatorios antes de registrar este informe.",
+                }),
+                intentType: "CONFIRM_DRAFT",
+            };
+        }
+        if (commitRes.errorCode === "ACCESS_DENIED") {
+            return {
+                reply: {
+                    kind: "buttons",
+                    body: "🔒 No tienes permisos para registrar avances en esa orden.",
+                    buttons: [{ id: "menu_tickets", title: "Mis órdenes" }],
+                    footer: "HECHO App • Seguridad",
+                },
+                intentType: "CONFIRM_DRAFT",
+            };
+        }
+        return {
+            reply: {
+                kind: "buttons",
+                body: "⚠️ No pude completar el registro porque la orden o el borrador ya no están disponibles.",
+                buttons: [
+                    { id: "menu_tickets", title: "Mis órdenes" },
+                    { id: "menu_drafts", title: "Mis borradores" },
+                ],
+                footer: "HECHO App",
+            },
+            intentType: "CONFIRM_DRAFT",
+        };
+    }
+    await deps.logEvent("DRAFT_COMMITTED", {
+        wamid,
+        uid: collaborator.uid,
+        draftKey: activeDraft.draftKey,
+        mode: activeDraft.mode,
+        ticketId: commitRes.ticketId,
+        ticketNumber: commitRes.ticketNumber,
+        eventId: commitRes.eventId || null,
+        alreadyCommitted: Boolean(commitRes.alreadyCommitted),
+        isSubticket: Boolean(commitRes.isSubticket),
+        isDraftRecord: Boolean(commitRes.isDraftRecord),
+    });
+    // Notify active supervisors in-app (non-blocking: commit is already durable)
+    let notifiedSupervisorsCount = 0;
+    if (deps.supervisorNotifierStore && !commitRes.alreadyCommitted) {
+        try {
+            const notifRes = await (0, supervisor_notifier_1.notifySupervisorsOnCommit)({
+                store: deps.supervisorNotifierStore,
+                collaborator,
+                mode: activeDraft.mode,
+                ticketId: commitRes.ticketId,
+                ticketNumber: commitRes.ticketNumber,
+                draftKey: activeDraft.draftKey,
+                isDraftRecord: Boolean(commitRes.isDraftRecord),
+                parentTicketNumber: commitRes.parentTicketNumber,
+                summaryLine: activeDraft.fields.workPerformed?.value ||
+                    activeDraft.fields.reportedFault?.value ||
+                    undefined,
+            });
+            notifiedSupervisorsCount = notifRes.notifiedCount;
+            if (notifRes.notifiedCount > 0) {
+                await deps.logEvent("SUPERVISOR_NOTIFIED", {
+                    wamid,
+                    uid: collaborator.uid,
+                    ticketId: commitRes.ticketId,
+                    ticketNumber: commitRes.ticketNumber,
+                    recipientCount: notifRes.notifiedCount,
+                });
+            }
+        }
+        catch (notifErr) {
+            console.error("[executeDraftConfirmation] Non-fatal supervisor notification error:", notifErr);
+        }
+    }
+    return {
+        reply: (0, replies_1.buildDraftCommittedReply)({
+            mode: activeDraft.mode,
+            ticketId: commitRes.ticketId,
+            ticketNumber: commitRes.ticketNumber,
+            isDraftRecord: Boolean(commitRes.isDraftRecord),
+            parentTicketNumber: commitRes.parentTicketNumber,
+            validationStatus: commitRes.validationStatus,
+            notifiedSupervisorsCount,
+            alreadyCommitted: commitRes.alreadyCommitted,
+        }),
+        intentType: "CONFIRM_DRAFT",
+    };
+}
+/**
+ * Pure, fully testable Phase 3/4 conversational engine for authorized HECHOAPP collaborators.
  * - Deterministic commands and quick buttons run at $0 AI cost.
  * - Natural language reports pass through the budget guard and Gemini extraction.
  * - Multiple open drafts are strictly isolated via `focusDraft` / `pauseActiveDraft`.
- * - Never writes to `tickets` or `interventions` directly (Phase 3 marks confirmed drafts `READY_FOR_WRITE`).
+ * - Phase 4 commits confirmed drafts atomically into `tickets`, `ticketEvents`, `auditLogs`, and notifies supervisors.
  */
 async function processCollaboratorTurn(deps, collaborator, doc, wamid) {
     const now = deps.now ? deps.now() : new Date();
@@ -536,24 +672,7 @@ async function processCollaboratorTurn(deps, collaborator, doc, wamid) {
             };
         }
         // CONFIRM_DRAFT
-        const result = await (0, session_store_1.markDraftReadyForWrite)(deps.sessionStore, session, activeDraft, nowIso);
-        if (!result.ok) {
-            return {
-                reply: (0, replies_1.buildGuidedQuestionReply)(result.draft, {
-                    prefixNote: "⚠️ Aún faltan datos obligatorios antes de poder confirmar este borrador.",
-                }),
-                intentType: intent.type,
-            };
-        }
-        await deps.logEvent("DRAFT_READY_FOR_WRITE", {
-            wamid,
-            uid: collaborator.uid,
-            draftKey: result.draft.draftKey,
-            mode: result.draft.mode,
-            ticketId: result.draft.ticketId,
-            parentTicketId: result.draft.parentTicketId,
-        });
-        return { reply: (0, replies_1.buildDraftReadyReply)(result.draft), intentType: intent.type };
+        return executeDraftConfirmation(deps, collaborator, session, activeDraft, wamid, now);
     }
     // 4. Unsupported Media (Phase 5 placeholder without losing active draft)
     if (intent.type === "UNSUPPORTED_MEDIA") {
@@ -567,7 +686,7 @@ async function processCollaboratorTurn(deps, collaborator, doc, wamid) {
                     { id: "menu_drafts", title: "Mis borradores" },
                     { id: "menu_tickets", title: "Mis órdenes" },
                 ],
-                footer: "HECHO App • Fase 3 (Texto)",
+                footer: "HECHO App • Fase 4 (Texto)",
             },
             intentType: intent.type,
         };
@@ -578,17 +697,7 @@ async function processCollaboratorTurn(deps, collaborator, doc, wamid) {
         : null;
     // Contextual affirmation while awaiting confirmation -> $0 AI cost
     if (activeDraft && session.state === "AWAITING_CONFIRMATION" && isSimpleAffirmation(intent.text)) {
-        const result = await (0, session_store_1.markDraftReadyForWrite)(deps.sessionStore, session, activeDraft, nowIso);
-        if (result.ok) {
-            await deps.logEvent("DRAFT_READY_FOR_WRITE", {
-                wamid,
-                uid: collaborator.uid,
-                draftKey: result.draft.draftKey,
-                mode: result.draft.mode,
-                ticketId: result.draft.ticketId,
-            });
-            return { reply: (0, replies_1.buildDraftReadyReply)(result.draft), intentType: "CONFIRM_DRAFT" };
-        }
+        return executeDraftConfirmation(deps, collaborator, session, activeDraft, wamid, now);
     }
     // 5a. Existing active draft -> extract directly into it
     if (activeDraft && activeDraft.status !== "CANCELLED" && activeDraft.status !== "COMMITTED") {

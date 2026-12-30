@@ -19,6 +19,8 @@ import {
 } from "./meta-client";
 import { buildUnauthorizedReply, OutboundReply } from "./replies";
 import { createFirestoreSessionStore } from "./session-store";
+import { createFirestoreSupervisorNotifierStore } from "./supervisor-notifier";
+import { createFirestoreTicketWriterStore } from "./ticket-writer";
 import { MetaSendResult, WhatsappInboxDocument } from "./types";
 
 const whatsappAccessToken = defineSecret("WHATSAPP_ACCESS_TOKEN");
@@ -49,12 +51,13 @@ async function dispatchOutboundReply(
 /**
  * Asynchronous processor triggered whenever a unique message enters `whatsapp_inbox/{wamid}`.
  *
- * Phase 3 Flow:
+ * Phase 4 Flow:
  * 1. Check emergency kill switch `WHATSAPP_OPS_ENABLED`.
  * 2. Identify & authorize collaborator by E.164 phone (`whatsapp_phone_index` + fallback).
  * 3. Reject unknown/inactive/non-staff phones safely without leaking any company data.
- * 4. Run Phase 3 conversational engine (deterministic commands at $0 AI cost, Gemini 3.5 Flash-Lite
- *    extraction with budget guard & ledger, multi-ticket isolated drafts, and human confirmation).
+ * 4. Run conversational engine (Phase 2 RBAC context, Phase 3 Gemini extraction + multi-ticket
+ *    sessions + budget guard, Phase 4 atomic commit into `tickets`/`ticketEvents`/`auditLogs`
+ *    + real-time supervisor In-App notifications).
  */
 export const onWhatsappInboxCreated = onDocumentCreated(
     {
@@ -86,7 +89,7 @@ export const onWhatsappInboxCreated = onDocumentCreated(
         const startedAtMs = Date.now();
         await snap.ref.update({
             status: "PROCESSING",
-            phase: "PHASE_3_AI_CONVERSATION",
+            phase: "PHASE_4_REGISTRATION",
         });
 
         try {
@@ -132,7 +135,7 @@ export const onWhatsappInboxCreated = onDocumentCreated(
                 source: resolution.source,
             });
 
-            // 2. Run Phase 3 conversational orchestration (RBAC + multi-ticket sessions + Gemini + budget guard)
+            // 2. Run Phase 4 conversational orchestration + transactional registration
             const resolvedGeminiKey = geminiApiKey.value() || process.env.GEMINI_API_KEY || "";
             const turnResult = await processCollaboratorTurn(
                 {
@@ -140,6 +143,8 @@ export const onWhatsappInboxCreated = onDocumentCreated(
                     sessionStore: createFirestoreSessionStore(db),
                     costStore: createFirestoreCostStore(db),
                     aiRunner: createGeminiModelRunner(resolvedGeminiKey),
+                    ticketWriterStore: createFirestoreTicketWriterStore(db),
+                    supervisorNotifierStore: createFirestoreSupervisorNotifierStore(db),
                     logEvent: (evt, details) => logWhatsappOpsEvent(inboxStore, evt, details),
                 },
                 collaborator,
