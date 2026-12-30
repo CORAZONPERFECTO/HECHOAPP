@@ -26,6 +26,7 @@ __exportStar(require("./service-agent"), exports);
 __exportStar(require("./seed"), exports);
 __exportStar(require("./erpnext/triggers"), exports);
 __exportStar(require("./erpnext/quotes"), exports);
+__exportStar(require("./whatsapp"), exports);
 /** Manager/Admin-only: force-refresh one or all ERP catalog cache keys. */
 exports.refreshErpCache = (0, https_1.onCall)(async (req) => {
     await (0, auth_1.requireCallerRole)(req.auth, auth_1.MANAGER_ROLES);

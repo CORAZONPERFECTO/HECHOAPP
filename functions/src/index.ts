@@ -11,6 +11,7 @@ export * from "./service-agent";
 export * from "./seed";
 export * from "./erpnext/triggers";
 export * from "./erpnext/quotes";
+export * from "./whatsapp";
 
 /** Manager/Admin-only: force-refresh one or all ERP catalog cache keys. */
 export const refreshErpCache = onCall(async (req) => {
