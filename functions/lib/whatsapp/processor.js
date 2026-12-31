@@ -19,6 +19,9 @@ const whatsappAccessToken = (0, params_1.defineSecret)("WHATSAPP_ACCESS_TOKEN");
 const whatsappPhoneNumberId = (0, params_1.defineSecret)("WHATSAPP_PHONE_NUMBER_ID");
 const geminiApiKey = (0, params_1.defineSecret)("GEMINI_API_KEY");
 const whatsappOpsEnabled = (0, params_1.defineString)("WHATSAPP_OPS_ENABLED", { default: "true" });
+const whatsappSilentIgnoreUnauthorized = (0, params_1.defineString)("WHATSAPP_SILENT_IGNORE_UNAUTHORIZED", {
+    default: "true",
+});
 async function dispatchOutboundReply(config, to, reply) {
     if (reply.kind === "list") {
         return (0, meta_client_1.sendWhatsappList)(config, to, {
@@ -40,7 +43,8 @@ async function dispatchOutboundReply(config, to, reply) {
  * Phase 4 Flow:
  * 1. Check emergency kill switch `WHATSAPP_OPS_ENABLED`.
  * 2. Identify & authorize collaborator by E.164 phone (`whatsapp_phone_index` + fallback).
- * 3. Reject unknown/inactive/non-staff phones safely without leaking any company data.
+ * 3. Silently ignore unknown/inactive/non-staff phones by default (configurable via
+ *    `WHATSAPP_SILENT_IGNORE_UNAUTHORIZED`) so clients are never bothered and no internal data leaks.
  * 4. Run conversational engine (Phase 2 RBAC context, Phase 3 Gemini extraction + multi-ticket
  *    sessions + budget guard, Phase 4 atomic commit into `tickets`/`ticketEvents`/`auditLogs`
  *    + real-time supervisor In-App notifications).
@@ -85,19 +89,28 @@ exports.onWhatsappInboxCreated = (0, firestore_1.onDocumentCreated)({
         const directoryStore = (0, directory_1.createFirestoreDirectoryStore)(db);
         const resolution = await (0, directory_1.resolveCollaboratorByPhone)(directoryStore, data.from);
         if (!resolution.authorized || !resolution.collaborator) {
-            const rejectReply = (0, replies_1.buildUnauthorizedReply)();
-            const sendResult = await dispatchOutboundReply(metaConfig, data.from, rejectReply);
+            const silentRaw = (whatsappSilentIgnoreUnauthorized.value() ||
+                process.env.WHATSAPP_SILENT_IGNORE_UNAUTHORIZED ||
+                "true").toLowerCase();
+            const shouldIgnoreSilently = silentRaw !== "false" && silentRaw !== "0";
+            let replyMessageId = null;
+            if (!shouldIgnoreSilently) {
+                const rejectReply = (0, replies_1.buildUnauthorizedReply)();
+                const sendResult = await dispatchOutboundReply(metaConfig, data.from, rejectReply);
+                replyMessageId = sendResult.messageId || null;
+            }
             await snap.ref.update({
-                status: "PROCESSED",
+                status: shouldIgnoreSilently ? "IGNORED" : "PROCESSED",
                 collaboratorUid: null,
                 collaboratorRole: null,
-                replyMetaMessageId: sendResult.messageId || null,
+                replyMetaMessageId: replyMessageId,
                 processedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
             await (0, inbox_1.logWhatsappOpsEvent)(inboxStore, "UNAUTHORIZED_PHONE", {
                 wamid,
                 from: data.from,
                 reason: resolution.reason || "NOT_FOUND",
+                silentlyIgnored: shouldIgnoreSilently,
                 latencyMs: Date.now() - startedAtMs,
             });
             return;
